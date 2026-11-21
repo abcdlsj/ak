@@ -103,8 +103,6 @@ func signedInDir(t *testing.T) string {
 func TestAntigravityQuotaAsksAgy(t *testing.T) {
 	bin, argsFile, envFile := fakeAgy(t)
 	t.Setenv("AK_AGY_BIN", bin)
-	// The run mirrors the home it is asked from, so it gets a home of its own.
-	t.Setenv(provider.AntigravityHomeEnv, t.TempDir())
 	dir := signedInDir(t)
 
 	p := config.Provider{Kind: config.KindAntigravity, GeminiDir: dir, Quota: "antigravity"}
@@ -128,13 +126,8 @@ func TestAntigravityQuotaAsksAgy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The credential file is the one agy reads only when it finds no keyring:
-	// either a home without this Mac's keychain, or the remote-session switch.
-	if home, mirror := provider.AntigravityHome(); mirror {
-		if !strings.Contains(string(env), provider.AntigravityHomeEnv+"="+home) {
-			t.Errorf("agy was not given the home without this Mac's keychain:\n%s", env)
-		}
-	} else if !strings.Contains(string(env), "SSH_CONNECTION=") {
+	// The credential file is the one agy reads only when it looks remote.
+	if !strings.Contains(string(env), "SSH_CONNECTION=") {
 		t.Error("agy was not told to keep its credential in the provider's directory")
 	}
 }

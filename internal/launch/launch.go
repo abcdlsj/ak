@@ -65,13 +65,6 @@ func Build(cfg *config.Config, name, variant string, args []string, o Options) (
 	if eng == nil {
 		return Plan{}, fmt.Errorf("provider %q has unsupported kind %q", name, p.Kind)
 	}
-	// The home an antigravity launch runs in has to exist before agy does: it
-	// is what keeps agy off this Mac's keychain.
-	if p.Kind == config.KindAntigravity {
-		if err := provider.MirrorAntigravityHome(); err != nil {
-			return Plan{}, fmt.Errorf("prepare the home agy runs in: %w", err)
-		}
-	}
 	l, err := eng.Launch(name, p, provider.Literal(o.Key), provider.Context{Gateway: cfg.Settings.GatewayURL()})
 	if err != nil {
 		return Plan{}, err

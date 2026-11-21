@@ -89,11 +89,6 @@ func (antigravity) Fetch(ctx context.Context, p config.Provider, key string) (Qu
 	if err != nil {
 		return Quota{}, err
 	}
-	// The home the launch runs in has to exist before agy starts, here too: it
-	// is what decides which account agy reads.
-	if err := provider.MirrorAntigravityHome(); err != nil {
-		return Quota{}, fmt.Errorf("prepare the home agy runs in: %w", err)
-	}
 	args := append(append([]string(nil), plan.Args...), "-p", "/usage", "--output-format", "json")
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = engineEnv(plan.Env)

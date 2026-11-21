@@ -8,12 +8,9 @@ import (
 // instead of the OS keyring. agy treats any of SSH_CONNECTION, SSH_TTY and
 // SSH_CLIENT as "this is a remote session": the browser cannot call back, so a
 // keyring is not reliable, and it falls back to
-// <gemini_dir>/<app_data_dir>/antigravity-oauth-token. The file lives inside the
-// provider's own gemini_dir, which is what makes one provider one account.
-//
-// On macOS ak hides the keyring instead (see AntigravityHome), because a launch
-// agy believes is remote cannot read the clipboard. There the variable is the
-// switch a provider names in its env to ask for that behaviour back.
+// <gemini_dir>/<app_data_dir>/antigravity-oauth-token. ak relies on that: the
+// file lives inside the provider's own gemini_dir, which is what makes one
+// provider one account.
 const EnvSSHConnection = "SSH_CONNECTION"
 
 // AntigravitySSHConnection is the value exported in EnvSSHConnection. agy only
@@ -36,19 +33,9 @@ func (agyEngine) ArtifactDirs(Context) []string { return nil }
 // Launch selects the provider's gemini_dir and forces agy onto the credential
 // file inside it. No key travels: agy signs in itself, and the token it writes
 // into that directory is the only credential it reads back.
-//
-// What forces the file is either a home without the login keychain (macOS, see
-// AntigravityHome) or the SSH switch where that is not possible. A provider
-// whose env names SSH_CONNECTION has chosen the switch itself.
 func (agyEngine) Launch(name string, p config.Provider, _ Secret, ctx Context) (Launch, error) {
 	env := newEnv()
-	if _, chosen := p.Env[EnvSSHConnection]; !chosen {
-		if home, ok := AntigravityHome(); ok {
-			env.set(AntigravityHomeEnv, home)
-		} else {
-			env.set(EnvSSHConnection, AntigravitySSHConnection)
-		}
-	}
+	env.set(EnvSSHConnection, AntigravitySSHConnection)
 	env.set("AK_PROVIDER", name)
 	// gemini_dir is required, so this is always the provider's own home: agy
 	// states it as a flag, which no watcher can read off the environment.

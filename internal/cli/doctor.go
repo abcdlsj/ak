@@ -472,12 +472,6 @@ func isExecutable(p string) bool {
 	return err == nil && !fi.IsDir() && fi.Mode().Perm()&0o111 != 0
 }
 
-// exists reports whether a path is there, links not followed.
-func exists(p string) bool {
-	_, err := os.Lstat(p)
-	return err == nil
-}
-
 // residualProviderKeys returns provider keys still present in settings.json's env.
 func residualProviderKeys(path string) []string {
 	data, err := os.ReadFile(path)
@@ -604,16 +598,6 @@ func doctorAntigravity(d *doctor, cfg *config.Config) {
 			shared = true
 			d.bad("%s share %s, so they share one account", strings.Join(sharing, ", "), dir)
 			d.hint("Give each its own directory: `ak edit <provider> --gemini-dir <dir>`")
-		}
-	}
-	// What keeps agy on the provider's own credential is a home without this
-	// Mac's keychain; a keychain link that appeared there would put every
-	// provider back on the account the machine is signed in to.
-	if mirror, ok := provider.AntigravityHome(); ok {
-		if keychain := provider.AntigravityHomeKeychain(mirror); exists(keychain) {
-			allFine = false
-			d.bad("%s exposes this Mac's keychain, so every provider would use its account", keychain)
-			d.hint("Remove it, then launch a provider again: rm %s", keychain)
 		}
 	}
 	if allFine && !shared {

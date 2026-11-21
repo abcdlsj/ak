@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/abcdlsj/ak/internal/config"
-	"github.com/abcdlsj/ak/internal/provider"
 )
 
 // fixture is a config whose engines are fake executables.
@@ -286,9 +285,6 @@ func TestPiSubcommandAndNativeLaunch(t *testing.T) {
 }
 
 func TestAgyLaunch(t *testing.T) {
-	// The launch mirrors the home it is built in, so the build gets a home of
-	// its own rather than the one running the tests.
-	t.Setenv(provider.AntigravityHomeEnv, t.TempDir())
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "agy")
 	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
@@ -305,15 +301,7 @@ func TestAgyLaunch(t *testing.T) {
 	if got := argsOf(p); got != "--gemini_dir /tmp/agy-work --model gemini-3.8-flash --effort high -p hi" {
 		t.Errorf("agy args = %q", got)
 	}
-	if envOf(p)["WARREN_AGENT_HOME"] != "/tmp/agy-work" {
+	if envOf(p)["SSH_CONNECTION"] == "" || envOf(p)["WARREN_AGENT_HOME"] != "/tmp/agy-work" {
 		t.Errorf("agy env = %v", envOf(p))
-	}
-	// One account per provider: either a home without this Mac's keychain or
-	// the SSH switch, never both and never neither.
-	home, mirror := provider.AntigravityHome()
-	if mirror && envOf(p)[provider.AntigravityHomeEnv] != home {
-		t.Errorf("agy HOME = %q, want %q", envOf(p)[provider.AntigravityHomeEnv], home)
-	} else if !mirror && envOf(p)[provider.EnvSSHConnection] == "" {
-		t.Errorf("agy was told neither which home nor that it is remote: %v", envOf(p))
 	}
 }
