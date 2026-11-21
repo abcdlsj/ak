@@ -21,7 +21,16 @@ func TestAntigravityLaunch(t *testing.T) {
 		t.Errorf("args = %q, want %q", l.Args, want)
 	}
 	env := envMap(l.Env)
-	if env[EnvSSHConnection] != AntigravitySSHConnection {
+	// One account per provider: a home without this Mac's keychain, or the SSH
+	// switch where there is no such home to build.
+	if home, mirror := AntigravityHome(); mirror {
+		if env[AntigravityHomeEnv] != home {
+			t.Errorf("%s = %q, want %q", AntigravityHomeEnv, env[AntigravityHomeEnv], home)
+		}
+		if _, set := env[EnvSSHConnection]; set {
+			t.Errorf("%s set as well as the home", EnvSSHConnection)
+		}
+	} else if env[EnvSSHConnection] != AntigravitySSHConnection {
 		t.Errorf("%s = %q, want %q", EnvSSHConnection, env[EnvSSHConnection], AntigravitySSHConnection)
 	}
 	if env["AK_PROVIDER"] != "a" {
@@ -48,15 +57,20 @@ func TestAntigravityExpandsGeminiDir(t *testing.T) {
 }
 
 // A provider env wins over the switch ak sets, so a user who knows what they
-// are doing can turn it off.
+// are doing can turn it off: naming SSH_CONNECTION asks for that launch to run
+// in this Mac's own home, on the account its keyring holds.
 func TestAntigravityEnvOverride(t *testing.T) {
 	p := config.Provider{Kind: config.KindAntigravity, GeminiDir: "/tmp/a", Env: map[string]string{EnvSSHConnection: "10.0.0.1 1 10.0.0.1 22"}}
 	l, err := agyEngine{}.Launch("a", p, Literal(""), Context{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envMap(l.Env)[EnvSSHConnection]; got != "10.0.0.1 1 10.0.0.1 22" {
+	env := envMap(l.Env)
+	if got := env[EnvSSHConnection]; got != "10.0.0.1 1 10.0.0.1 22" {
 		t.Errorf("%s = %q", EnvSSHConnection, got)
+	}
+	if _, set := env[AntigravityHomeEnv]; set {
+		t.Errorf("%s set for a provider that chose the switch", AntigravityHomeEnv)
 	}
 }
 

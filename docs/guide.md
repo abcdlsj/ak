@@ -310,25 +310,25 @@ ak agy add work                  # ~/.local/share/ak/agy/work
 ak agy login work                # sign in; the token lands in that directory
 ak agy add personal --keychain   # or copy the account this Mac already has
 ak agy models work --set gemini-3.8-flash-high
-ak agy path work --json          # gemini_dir, config_dir, app_data_dir, token
+ak agy path work --json          # gemini_dir, config_dir, app_data_dir, token, home
 ```
 
 `gemini_dir` is required, and one directory cannot serve two providers: they
 would be one account. `ak doctor` checks both.
 
-Three details are worth knowing. agy normally keeps its credential in the OS
-keyring, which holds one account per user; the launch exports `SSH_CONNECTION`,
-which makes agy read and write the file in `gemini_dir` instead, so the
-machine's own `~/.gemini` sign-in is never touched. Because agy believes it is
-on a remote session, an interactive sign-in asks for the browser's code to be
-pasted back rather than calling back into the terminal, and its paste key cannot
-read this Mac's clipboard: text still arrives through the terminal's own paste,
-but an image on the clipboard does not, since agy looks for one in the X11 or
-Wayland clipboard a remote session would forward. Emptying the variable gives
-the clipboard back and takes the isolation with it —
-`[providers.work.env] SSH_CONNECTION = ""` — because agy then reads and writes
-the account this Mac's keyring holds, the one `~/.gemini` uses, which is also
-the allowance a `quota = "antigravity"` read would report.
+Two details are worth knowing. agy normally keeps its credential in the OS
+keyring, which holds one account per user, so every provider would launch on the
+account this Mac is signed in to. A launch therefore runs in a home of its own —
+`~/.local/share/ak/agy-home`, every entry of the real one linked through but
+`Library/Keychains` — which leaves agy no keyring to read. It falls back to the
+credential file in the provider's `gemini_dir`, and reads and writes that file
+from then on, refreshes included, so the machine's own `~/.gemini` sign-in is
+never touched. agy then sees the local session it is: a sign-in calls back into
+the browser, and paste reads this Mac's clipboard. What a session cannot do is
+read this Mac's login keychain, so `git` against an https remote finds no stored
+password there; a provider that would rather have the keychain names the old
+switch instead — `[providers.work.env] SSH_CONNECTION = "127.0.0.1 50000 127.0.0.1 22"`
+— and gives up the clipboard with it.
 
 `--gemini_dir` is not in `agy --help`; `ak doctor` asks agy whether it still
 takes it, since a release that dropped it would send every provider to

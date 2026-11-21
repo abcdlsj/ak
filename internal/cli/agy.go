@@ -97,9 +97,9 @@ func newAgyAddCmd() *cobra.Command {
 	return cmd
 }
 
-// newAgyLoginCmd runs the provider's own launch: agy sees SSH_CONNECTION, keeps
-// the credential in the provider's directory, and never touches the keyring the
-// machine's own installation uses.
+// newAgyLoginCmd runs the provider's own launch: agy keeps the credential in
+// the provider's directory and never touches the keyring the machine's own
+// installation uses.
 func newAgyLoginCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:               "login <name>",
@@ -122,7 +122,10 @@ func newAgyLoginCmd() *cobra.Command {
 			if err := os.MkdirAll(config.ExpandHome(p.GeminiDir), 0o700); err != nil {
 				return err
 			}
-			out.Hint(os.Stdout, "agy opens a sign-in page and asks you to paste the code back; the account stays in %s", config.ExpandHome(p.GeminiDir))
+			out.Hint(os.Stdout, "agy opens a sign-in page; the account stays in %s", config.ExpandHome(p.GeminiDir))
+			if _, local := provider.AntigravityHome(); !local {
+				out.Hint(os.Stdout, "It asks for the browser's code to be pasted back, because the session looks remote")
+			}
 			return execProviderToSignIn(cfg, name, "", nil)
 		},
 	}
@@ -473,10 +476,18 @@ directory, which is not the machine's own ~/.gemini/config.`,
 				"app_data_dir": provider.AntigravityAppDataPath(dir),
 				"token":        provider.AntigravityTokenPath(dir),
 			}
+			keys := []string{"gemini_dir", "config_dir", "app_data_dir", "token"}
+			// The home a session runs in, when it is not this Mac's own: every
+			// entry of it is a link back, so a file written there is where the
+			// real one is.
+			if home, ok := provider.AntigravityHome(); ok {
+				paths["home"] = home
+				keys = append(keys, "home")
+			}
 			if asJSON {
 				return json.NewEncoder(os.Stdout).Encode(paths)
 			}
-			for _, k := range []string{"gemini_dir", "config_dir", "app_data_dir", "token"} {
+			for _, k := range keys {
 				fmt.Printf("%s\t%s\n", k, paths[k])
 			}
 			return nil
