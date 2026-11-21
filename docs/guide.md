@@ -316,12 +316,19 @@ ak agy path work --json          # gemini_dir, config_dir, app_data_dir, token
 `gemini_dir` is required, and one directory cannot serve two providers: they
 would be one account. `ak doctor` checks both.
 
-Two details are worth knowing. agy normally keeps its credential in the OS
+Three details are worth knowing. agy normally keeps its credential in the OS
 keyring, which holds one account per user; the launch exports `SSH_CONNECTION`,
 which makes agy read and write the file in `gemini_dir` instead, so the
-machine's own `~/.gemini` sign-in is never touched. And because agy believes it
-is on a remote session, an interactive sign-in asks for the browser's code to be
-pasted back rather than calling back into the terminal.
+machine's own `~/.gemini` sign-in is never touched. Because agy believes it is
+on a remote session, an interactive sign-in asks for the browser's code to be
+pasted back rather than calling back into the terminal, and its paste key cannot
+read this Mac's clipboard: text still arrives through the terminal's own paste,
+but an image on the clipboard does not, since agy looks for one in the X11 or
+Wayland clipboard a remote session would forward. Emptying the variable gives
+the clipboard back and takes the isolation with it —
+`[providers.work.env] SSH_CONNECTION = ""` — because agy then reads and writes
+the account this Mac's keyring holds, the one `~/.gemini` uses, which is also
+the allowance a `quota = "antigravity"` read would report.
 
 `--gemini_dir` is not in `agy --help`; `ak doctor` asks agy whether it still
 takes it, since a release that dropped it would send every provider to
