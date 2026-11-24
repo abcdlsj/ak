@@ -61,8 +61,9 @@ quota = "antigravity"
 ```
 
 ak then runs `agy -p "/usage" --output-format json` with the provider's own
-environment — its `gemini_dir`, the `SSH_CONNECTION` that keeps the credential
-there — and reads the groups and windows agy reports, one window per group and
+environment — its `gemini_dir`, plus `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (and
+`SSH_CONNECTION` for older releases) to keep the credential there — and reads
+the groups and windows agy reports, one window per group and
 allowance, with the share used and when it resets. ak calls no endpoint of its
 own and reads no keyring: what agy says is the answer, and a provider with no
 credential in its directory is not asked at all. `ak quota board` and

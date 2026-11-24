@@ -4,13 +4,18 @@ import (
 	"github.com/abcdlsj/ak/internal/config"
 )
 
-// EnvSSHConnection is what makes agy keep its OAuth credential in a file
-// instead of the OS keyring. agy treats any of SSH_CONNECTION, SSH_TTY and
-// SSH_CLIENT as "this is a remote session": the browser cannot call back, so a
-// keyring is not reliable, and it falls back to
-// <gemini_dir>/<app_data_dir>/antigravity-oauth-token. ak relies on that: the
-// file lives inside the provider's own gemini_dir, which is what makes one
-// provider one account.
+// EnvAntigravityForceFileTokenStorage is agy's explicit switch (since 1.5.16)
+// that makes it keep its OAuth credential in
+// <gemini_dir>/<app_data_dir>/antigravity-oauth-token instead of the OS
+// keyring. From 1.5.16 onward, agy over SSH on macOS reuses an unlocked login
+// Keychain, so SSH_CONNECTION alone no longer isolates accounts.
+const EnvAntigravityForceFileTokenStorage = "AGY_CLI_FORCE_FILE_TOKEN_STORAGE"
+
+// EnvSSHConnection is the fallback switch kept for older agy releases
+// (< 1.5.16). Those releases treated any of SSH_CONNECTION, SSH_TTY and
+// SSH_CLIENT as a remote session and fell back to
+// <gemini_dir>/<app_data_dir>/antigravity-oauth-token instead of the OS
+// keyring.
 const EnvSSHConnection = "SSH_CONNECTION"
 
 // AntigravitySSHConnection is the value exported in EnvSSHConnection. agy only
@@ -35,13 +40,15 @@ func (agyEngine) ArtifactDirs(Context) []string { return nil }
 // into that directory is the only credential it reads back.
 func (agyEngine) Launch(name string, p config.Provider, _ Secret, ctx Context) (Launch, error) {
 	env := newEnv()
+	env.set(EnvAntigravityForceFileTokenStorage, "1")
 	env.set(EnvSSHConnection, AntigravitySSHConnection)
 	env.set("AK_PROVIDER", name)
 	// gemini_dir is required, so this is always the provider's own home: agy
 	// states it as a flag, which no watcher can read off the environment.
 	setAgentHome(env, p.GeminiDir)
 	// Extra env vars merge last, as for the other engines. One that names
-	// SSH_CONNECTION is the user taking the switch over.
+	// AGY_CLI_FORCE_FILE_TOKEN_STORAGE or SSH_CONNECTION is the user taking
+	// those switches over.
 	for k, v := range p.Env {
 		env.set(k, v)
 	}

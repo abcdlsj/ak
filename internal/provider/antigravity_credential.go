@@ -16,9 +16,10 @@ const (
 	// --app_data_dir moves it, which ak does not expose.
 	AntigravityAppDataDir = "antigravity-cli"
 
-	// AntigravityTokenFile is the credential agy falls back to when the OS
-	// keyring is not, or must not be, used. ak makes sure it is: the launch
-	// exports SSH_CONNECTION, so this file is the only credential a launch
+	// AntigravityTokenFile is the credential agy uses when file-based token
+	// storage is enabled instead of the OS keyring. ak makes sure it is: the
+	// launch exports AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 (and SSH_CONNECTION
+	// for older agy releases), so this file is the only credential a launch
 	// reads, and it lives inside the provider's own gemini_dir.
 	AntigravityTokenFile = "antigravity-oauth-token"
 

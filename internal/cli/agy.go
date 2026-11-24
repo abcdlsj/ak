@@ -97,9 +97,10 @@ func newAgyAddCmd() *cobra.Command {
 	return cmd
 }
 
-// newAgyLoginCmd runs the provider's own launch: agy sees SSH_CONNECTION, keeps
-// the credential in the provider's directory, and never touches the keyring the
-// machine's own installation uses.
+// newAgyLoginCmd runs the provider's own launch: agy sees
+// AGY_CLI_FORCE_FILE_TOKEN_STORAGE (and SSH_CONNECTION on older releases),
+// keeps the credential in the provider's directory, and never touches the
+// keyring the machine's own installation uses.
 func newAgyLoginCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:               "login <name>",

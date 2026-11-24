@@ -21,6 +21,9 @@ func TestAntigravityLaunch(t *testing.T) {
 		t.Errorf("args = %q, want %q", l.Args, want)
 	}
 	env := envMap(l.Env)
+	if env[EnvAntigravityForceFileTokenStorage] != "1" {
+		t.Errorf("%s = %q, want %q", EnvAntigravityForceFileTokenStorage, env[EnvAntigravityForceFileTokenStorage], "1")
+	}
 	if env[EnvSSHConnection] != AntigravitySSHConnection {
 		t.Errorf("%s = %q, want %q", EnvSSHConnection, env[EnvSSHConnection], AntigravitySSHConnection)
 	}
@@ -47,15 +50,22 @@ func TestAntigravityExpandsGeminiDir(t *testing.T) {
 	}
 }
 
-// A provider env wins over the switch ak sets, so a user who knows what they
-// are doing can turn it off.
+// A provider env wins over the switches ak sets, so a user who knows what they
+// are doing can turn them off.
 func TestAntigravityEnvOverride(t *testing.T) {
-	p := config.Provider{Kind: config.KindAntigravity, GeminiDir: "/tmp/a", Env: map[string]string{EnvSSHConnection: "10.0.0.1 1 10.0.0.1 22"}}
+	p := config.Provider{Kind: config.KindAntigravity, GeminiDir: "/tmp/a", Env: map[string]string{
+		EnvAntigravityForceFileTokenStorage: "",
+		EnvSSHConnection:                    "10.0.0.1 1 10.0.0.1 22",
+	}}
 	l, err := agyEngine{}.Launch("a", p, Literal(""), Context{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := envMap(l.Env)[EnvSSHConnection]; got != "10.0.0.1 1 10.0.0.1 22" {
+	env := envMap(l.Env)
+	if got := env[EnvAntigravityForceFileTokenStorage]; got != "" {
+		t.Errorf("%s = %q, want empty", EnvAntigravityForceFileTokenStorage, got)
+	}
+	if got := env[EnvSSHConnection]; got != "10.0.0.1 1 10.0.0.1 22" {
 		t.Errorf("%s = %q", EnvSSHConnection, got)
 	}
 }

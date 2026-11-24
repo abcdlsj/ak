@@ -126,8 +126,9 @@ func TestAntigravityQuotaAsksAgy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The credential file is the one agy reads only when it looks remote.
-	if !strings.Contains(string(env), "SSH_CONNECTION=") {
+	// The credential file is only used when agy is told to prefer file storage
+	// (AGY_CLI_FORCE_FILE_TOKEN_STORAGE on 1.5.16+, SSH_CONNECTION on older builds).
+	if !strings.Contains(string(env), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1") || !strings.Contains(string(env), "SSH_CONNECTION=") {
 		t.Error("agy was not told to keep its credential in the provider's directory")
 	}
 }

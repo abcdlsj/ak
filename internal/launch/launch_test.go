@@ -301,7 +301,7 @@ func TestAgyLaunch(t *testing.T) {
 	if got := argsOf(p); got != "--gemini_dir /tmp/agy-work --model gemini-3.8-flash --effort high -p hi" {
 		t.Errorf("agy args = %q", got)
 	}
-	if envOf(p)["SSH_CONNECTION"] == "" || envOf(p)["WARREN_AGENT_HOME"] != "/tmp/agy-work" {
+	if envOf(p)["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" || envOf(p)["SSH_CONNECTION"] == "" || envOf(p)["WARREN_AGENT_HOME"] != "/tmp/agy-work" {
 		t.Errorf("agy env = %v", envOf(p))
 	}
 }
