@@ -134,3 +134,45 @@ func TestWithEnvReplacesInPlace(t *testing.T) {
 		t.Fatalf("withEnv append = %v", got)
 	}
 }
+
+func TestACPPassesEngineFlagsThrough(t *testing.T) {
+	cmd := newACPCmd()
+	if err := cmd.ParseFlags([]string{"--provider", "agy-pro", "agy", "--gemini-dir", "/tmp/iso", "--disable-telemetry"}); err != nil {
+		t.Fatalf("ParseFlags: %v", err)
+	}
+	if got, _ := cmd.Flags().GetString("provider"); got != "agy-pro" {
+		t.Fatalf("--provider = %q, want agy-pro", got)
+	}
+	args := cmd.Flags().Args()
+	want := []string{"agy", "--gemini-dir", "/tmp/iso", "--disable-telemetry"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args[%d] = %q, want %q", i, args[i], want[i])
+		}
+	}
+}
+
+func TestResolveACPTargetSupportsAntigravity(t *testing.T) {
+	cfg := config.Default()
+	cfg.Providers["agy-pro"] = config.Provider{
+		Kind:      config.KindAntigravity,
+		GeminiDir: filepath.Join(t.TempDir(), "agy-pro"),
+	}
+	r, err := resolveACPTarget(cfg, config.KindAntigravity, "agy-pro")
+	if err != nil {
+		t.Fatalf("resolveACPTarget: %v", err)
+	}
+	if r.Target != "agy-pro" || r.Source != "--provider" {
+		t.Fatalf("resolution = %+v, want {Target:agy-pro Source:--provider}", r)
+	}
+	rNative, err := resolveACPTarget(cfg, config.KindAntigravity, "native")
+	if err != nil {
+		t.Fatalf("resolveACPTarget(native): %v", err)
+	}
+	if rNative.Target != "" {
+		t.Fatalf("native resolution target = %q, want empty", rNative.Target)
+	}
+}

@@ -31,7 +31,7 @@ adding a concept; every new field so far has cost a word elsewhere.
 | **provider** | what command do I run, with what environment, and what model do clients ask it for | `[providers.<name>]` |
 | **name** | what does a client ask for | the provider's `model`, or `[service.routes]` |
 
-Three engines (`claude`, `codex`, `pi`) and three protocols (`anthropic`,
+Four engines (`claude`, `codex`, `pi`, `agy`) and three protocols (`anthropic`,
 `responses`, `chat`) are orthogonal to all of it: an engine is a command ak
 launches, a protocol is how bytes go on the wire. `Endpoint.Protocol` states
 which protocol an endpoint speaks; `wire_api` and `pi_api` are derived from it,

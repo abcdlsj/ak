@@ -1,6 +1,6 @@
 # ak
 
-Run multiple Claude Code, Codex and Pi providers side by side.
+Run multiple Claude Code, Codex, Pi and Antigravity (`agy`) providers side by side.
 
 ```
 ak kimi                 claude on kimi
@@ -23,7 +23,7 @@ pane keeps talking to what it started with.
 
 ## Get started
 
-Needs Go 1.27.3+ and the engines you use (`claude`, `codex`, `pi`) on PATH.
+Needs Go 1.27.3+ and the engines you use (`claude`, `codex`, `pi`, `agy`) on PATH.
 Prebuilt binaries are on the [releases](https://github.com/abcdlsj/ak/releases) page,
 and the service is on the registry as `ghcr.io/abcdlsj/ak` (see
 [service.md](docs/service.md#deploying)).

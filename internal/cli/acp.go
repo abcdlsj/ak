@@ -43,17 +43,18 @@ func acpBinEnv(k config.Kind) string {
 func newACPCmd() *cobra.Command {
 	var provider string
 	cmd := &cobra.Command{
-		Use:   "acp <engine> [args...]",
+		Use:   "acp [--provider <name>] <engine> [args...]",
 		Short: "Run a provider's ACP server with that provider's environment",
 		Long: `acp starts the Agent Client Protocol server of an engine family with the
 provider that engine resolves to in this directory. It is the ACP counterpart
 of the shell functions ak init installs: a client that would otherwise launch
-the adapter directly runs "ak acp claude", and the adapter sees the provider's
-credentials.
+the adapter directly runs "ak acp claude", "ak acp pi", or "ak acp agy", and
+the ACP server sees the provider's credentials.
 
 The provider is chosen the same way a terminal launch chooses it: --provider,
 then the AK override, then a repository binding, then the engine default, and
-the engine's own environment when none applies.`,
+the engine's own environment when none applies. Flags after <engine> are passed
+straight through to the ACP server.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			k, ok := parseKind(args[0])
@@ -63,6 +64,7 @@ the engine's own environment when none applies.`,
 			return runACP(k, args[1:], provider)
 		},
 	}
+	cmd.Flags().SetInterspersed(false)
 	cmd.Flags().StringVar(&provider, "provider", "", "provider[:variant] to run instead of this directory's resolution")
 	return cmd
 }
@@ -71,6 +73,29 @@ the engine's own environment when none applies.`,
 // comes from the same launch plan its own command would get, so whatever the
 // provider needs to authenticate reaches the adapter.
 func runACP(k config.Kind, args []string, provider string) error {
+	if k == config.KindAntigravity {
+		cfg, err := loadConfig()
+		if err != nil {
+			return err
+		}
+		r, err := resolveACPTarget(cfg, k, provider)
+		if err != nil {
+			return err
+		}
+		acpArgs := append([]string{"acp"}, args...)
+		if r.Target != "" {
+			name, variant, err := launch.ParseTarget(r.Target)
+			if err != nil {
+				return err
+			}
+			return execProvider(cfg, name, variant, acpArgs)
+		}
+		plan, err := launch.Native(cfg, config.KindAntigravity, acpArgs, withoutOverride(os.Environ()))
+		if err != nil {
+			return err
+		}
+		return syscall.Exec(plan.Bin, plan.Argv, plan.Env)
+	}
 	server, ok := acpServers[k]
 	if !ok {
 		return fmt.Errorf("acp is not available for %s", k)
@@ -83,28 +108,9 @@ func runACP(k config.Kind, args []string, provider string) error {
 	if err != nil {
 		return err
 	}
-	var r resolution
-	if provider != "" {
-		if err := config.ValidateTarget(cfg, k, provider); err != nil {
-			return fmt.Errorf("--provider %s: %w", provider, err)
-		}
-		r = resolution{Target: provider, Source: "--provider"}
-		if provider == bind.Native {
-			r.Target = ""
-		}
-	} else {
-		store, err := bind.Default()
-		if err != nil {
-			return err
-		}
-		wd, err := os.Getwd()
-		if err != nil {
-			return err
-		}
-		r, err = resolveEngine(cfg, store, k, wd)
-		if err != nil {
-			return fmt.Errorf("%w; fix it with `ak bind`, `ak unbind` or `ak default %s`", err, k)
-		}
+	r, err := resolveACPTarget(cfg, k, provider)
+	if err != nil {
+		return err
 	}
 	env := withoutOverride(os.Environ())
 	if r.Target != "" {
@@ -115,6 +121,31 @@ func runACP(k config.Kind, args []string, provider string) error {
 	}
 	argv := append(prefix, args...)
 	return syscall.Exec(prefix[0], argv, env)
+}
+
+func resolveACPTarget(cfg *config.Config, k config.Kind, provider string) (resolution, error) {
+	if provider != "" {
+		if provider == bind.Native {
+			return resolution{Target: "", Source: "--provider"}, nil
+		}
+		if err := config.ValidateTarget(cfg, k, provider); err != nil {
+			return resolution{}, fmt.Errorf("--provider %s: %w", provider, err)
+		}
+		return resolution{Target: provider, Source: "--provider"}, nil
+	}
+	store, err := bind.Default()
+	if err != nil {
+		return resolution{}, err
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return resolution{}, err
+	}
+	r, err := resolveEngine(cfg, store, k, wd)
+	if err != nil {
+		return resolution{}, fmt.Errorf("%w; fix it with `ak bind`, `ak unbind` or `ak default %s`", err, k)
+	}
+	return r, nil
 }
 
 // acpProviderEnv builds the environment the adapter passes on to the engine.
