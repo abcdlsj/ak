@@ -305,3 +305,85 @@ func TestAgyLaunch(t *testing.T) {
 		t.Errorf("agy env = %v", envOf(p))
 	}
 }
+
+func TestAgyLaunchCallerGeminiDir(t *testing.T) {
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "agy")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	providerDir := filepath.Join(dir, "provider")
+	callerDir := filepath.Join(dir, "caller")
+
+	cfg := fixture(t)
+	cfg.Settings.AntigravityBin = bin
+	cfg.Providers["work"] = config.Provider{Kind: config.KindAntigravity, GeminiDir: providerDir, Model: "gemini-3.8-flash"}
+
+	// Space-separated --gemini-dir after subcommand (e.g. `agy acp --gemini-dir <dir>`).
+	p := build(t, cfg, "work", Options{}, "acp", "--gemini-dir", callerDir, "--disable-telemetry")
+	if got, want := argsOf(p), "--model gemini-3.8-flash acp --gemini-dir "+callerDir+" --disable-telemetry"; got != want {
+		t.Errorf("args = %q, want %q", got, want)
+	}
+	if envOf(p)["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" {
+		t.Errorf("lost AGY_CLI_FORCE_FILE_TOKEN_STORAGE: %v", envOf(p))
+	}
+	wantSrc := filepath.Join(providerDir, "antigravity-cli", "antigravity-oauth-token")
+	wantDst := filepath.Join(callerDir, "antigravity-cli", "antigravity-oauth-token")
+	if len(p.PrepareLinks) != 1 || p.PrepareLinks[0].Source != wantSrc || p.PrepareLinks[0].Target != wantDst {
+		t.Fatalf("PrepareLinks = %+v, want [{Source:%s Target:%s}]", p.PrepareLinks, wantSrc, wantDst)
+	}
+
+	// Prepare is a no-op when source token does not exist yet.
+	if err := p.Prepare(); err != nil {
+		t.Fatalf("Prepare without source token: %v", err)
+	}
+	if _, err := os.Lstat(wantDst); !os.IsNotExist(err) {
+		t.Fatalf("expected no target symlink when source is missing, got err=%v", err)
+	}
+
+	// Once source token exists, Prepare symlinks it into callerDir and is idempotent.
+	if err := os.MkdirAll(filepath.Dir(wantSrc), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wantSrc, []byte(`{"token":{"refresh_token":"r"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Prepare(); err != nil {
+		t.Fatalf("Prepare: %v", err)
+	}
+	target, err := os.Readlink(wantDst)
+	if err != nil {
+		t.Fatalf("Readlink(%s): %v", wantDst, err)
+	}
+	if target != wantSrc {
+		t.Errorf("symlink target = %q, want %q", target, wantSrc)
+	}
+	// Repeat Prepare succeeds cleanly.
+	if err := p.Prepare(); err != nil {
+		t.Fatalf("Prepare (idempotent): %v", err)
+	}
+
+	// Equals form with underscore (`--gemini_dir=...`).
+	pEq := build(t, cfg, "work", Options{}, "acp", "--gemini_dir="+callerDir)
+	if got, want := argsOf(pEq), "--model gemini-3.8-flash acp --gemini_dir="+callerDir; got != want {
+		t.Errorf("equals-form args = %q, want %q", got, want)
+	}
+	if len(pEq.PrepareLinks) != 1 || pEq.PrepareLinks[0].Target != wantDst {
+		t.Errorf("equals-form PrepareLinks = %+v", pEq.PrepareLinks)
+	}
+
+	// Passing the provider's own directory strips the duplicate flag and emits no self-link.
+	pSame := build(t, cfg, "work", Options{}, "acp", "--gemini-dir", providerDir)
+	if got, want := argsOf(pSame), "--model gemini-3.8-flash acp --gemini-dir "+providerDir; got != want {
+		t.Errorf("same-dir args = %q, want %q", got, want)
+	}
+	if len(pSame.PrepareLinks) != 0 {
+		t.Errorf("expected no self-link when caller dir == provider dir, got %+v", pSame.PrepareLinks)
+	}
+
+	// --gemini-dir after "--" is not treated as an agy flag.
+	pDash := build(t, cfg, "work", Options{}, "--", "--gemini-dir", callerDir)
+	if len(pDash.PrepareLinks) != 0 {
+		t.Errorf("expected no PrepareLinks after --, got %+v", pDash.PrepareLinks)
+	}
+}

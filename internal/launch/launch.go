@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -43,6 +44,14 @@ type Options struct {
 	SessionID string
 }
 
+// FileLink requests that Target be symlinked to Source before exec, used when
+// a caller overrides agy's --gemini-dir so the provider's credential still
+// travels into the caller's isolated directory.
+type FileLink struct {
+	Source string
+	Target string
+}
+
 // Plan is the process to exec.
 type Plan struct {
 	Bin  string
@@ -52,6 +61,19 @@ type Plan struct {
 	Pool bool
 	// SessionID is the claude session id that was passed, or "" when none was.
 	SessionID string
+	// PrepareLinks are symlinks to materialize before exec.
+	PrepareLinks []FileLink
+}
+
+// Prepare materializes any filesystem links required by the plan before exec.
+// Missing source files are skipped (for example during initial sign-in).
+func (p Plan) Prepare() error {
+	for _, link := range p.PrepareLinks {
+		if err := syncFileSymlink(link.Source, link.Target); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Build computes the launch of provider name with variant; an empty variant
@@ -97,9 +119,23 @@ func Build(cfg *config.Config, name, variant string, args []string, o Options) (
 	}
 	set := l.Env.Set
 	piSub := p.Kind == config.KindPi && isPiSubcommand(args)
+	lArgs := l.Args
+	var prepareLinks []FileLink
+	if p.Kind == config.KindAntigravity {
+		if callerDir := antigravityCallerGeminiDir(args); callerDir != "" {
+			providerDir := config.ExpandHome(p.GeminiDir)
+			lArgs = stripGeminiDirFlag(lArgs)
+			if !samePath(providerDir, callerDir) {
+				prepareLinks = append(prepareLinks, FileLink{
+					Source: provider.AntigravityTokenPath(providerDir),
+					Target: provider.AntigravityTokenPath(callerDir),
+				})
+			}
+		}
+	}
 	argv := []string{bin}
 	if !piSub {
-		argv = append(argv, l.Args...)
+		argv = append(argv, lArgs...)
 	}
 	if v != nil {
 		set = append(append([]provider.KV(nil), set...), v.Env...)
@@ -123,7 +159,7 @@ func Build(cfg *config.Config, name, variant string, args []string, o Options) (
 	}
 	env[EnvKeys] = strings.Join(keys, " ")
 
-	plan := Plan{Bin: bin, Pool: p.IsPool()}
+	plan := Plan{Bin: bin, Pool: p.IsPool(), PrepareLinks: prepareLinks}
 	if p.Kind == config.KindClaude && o.SessionID != "" && startsClaudeSession(args) {
 		argv = append(argv, "--session-id", o.SessionID)
 		plan.SessionID = o.SessionID
@@ -280,4 +316,102 @@ func NewSessionID() (string, error) {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// antigravityCallerGeminiDir extracts the last --gemini-dir / --gemini_dir
+// value passed by the caller in args (stopping at "--"), expanded for "~".
+func antigravityCallerGeminiDir(args []string) string {
+	var dir string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "--gemini-dir" || a == "--gemini_dir" {
+			if i+1 < len(args) {
+				dir = strings.TrimSpace(args[i+1])
+				i++
+			}
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--gemini-dir="); ok {
+			dir = strings.TrimSpace(v)
+			continue
+		}
+		if v, ok := strings.CutPrefix(a, "--gemini_dir="); ok {
+			dir = strings.TrimSpace(v)
+			continue
+		}
+	}
+	if dir == "" {
+		return ""
+	}
+	return config.ExpandHome(dir)
+}
+
+// stripGeminiDirFlag removes ak's own --gemini_dir / --gemini-dir flag from
+// launch args so the caller's explicit directory flag stands alone.
+func stripGeminiDirFlag(args []string) []string {
+	out := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--gemini_dir" || a == "--gemini-dir" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "--gemini_dir=") || strings.HasPrefix(a, "--gemini-dir=") {
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+func samePath(a, b string) bool {
+	aa, errA := filepath.Abs(a)
+	bb, errB := filepath.Abs(b)
+	if errA != nil || errB != nil {
+		return filepath.Clean(a) == filepath.Clean(b)
+	}
+	return aa == bb
+}
+
+func syncFileSymlink(src, dst string) error {
+	absSrc, err := filepath.Abs(src)
+	if err != nil {
+		absSrc = filepath.Clean(src)
+	}
+	info, err := os.Stat(absSrc)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.IsDir() {
+		return nil
+	}
+	if target, err := os.Readlink(dst); err == nil && samePath(target, absSrc) {
+		return nil
+	}
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	tmpFile, err := os.CreateTemp(dir, ".ak-link-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	_ = tmpFile.Close()
+	_ = os.Remove(tmpPath)
+
+	if err := os.Symlink(absSrc, tmpPath); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

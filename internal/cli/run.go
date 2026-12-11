@@ -129,6 +129,9 @@ func execProviderWith(cfg *config.Config, name, variant string, args []string, s
 			return fmt.Errorf("prepare %s directory %s: %w", name, home, err)
 		}
 	}
+	if err := plan.Prepare(); err != nil {
+		return fmt.Errorf("prepare %s launch: %w", name, err)
+	}
 	if plan.Pool {
 		if err := ensureGateway(gatewayAddr(cfg)); err != nil {
 			return err
