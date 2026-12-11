@@ -652,11 +652,22 @@ func newEnvCmd() *cobra.Command {
 			if eng == nil {
 				return fmt.Errorf("provider %q has unsupported kind %q", name, p.Kind)
 			}
-			launch, err := eng.Launch(name, p, provider.Literal(key), provider.Context{})
+			l, err := eng.Launch(name, p, provider.Literal(key), provider.Context{})
 			if err != nil {
 				return err
 			}
-			view, err := launchView(launch, variant)
+			if p.Kind == config.KindAntigravity {
+				if _, explicit := p.Env[provider.EnvSSHConnection]; !explicit && launch.AgySupportsFileTokenStorage(cfg.Settings, os.Environ()) {
+					filtered := make([]provider.KV, 0, len(l.Env.Set))
+					for _, kv := range l.Env.Set {
+						if kv.Key != provider.EnvSSHConnection {
+							filtered = append(filtered, kv)
+						}
+					}
+					l.Env.Set = filtered
+				}
+			}
+			view, err := launchView(l, variant)
 			if err != nil {
 				return err
 			}

@@ -266,8 +266,8 @@ func validateOnAccount(cfg *Config, name string, p Provider) error {
 // look configured while still signing in through the directory's own account.
 func validateAntigravity(name string, p Provider) error {
 	switch {
-	case p.IsPool():
-		return fmt.Errorf("provider %q is antigravity and cannot be a pool; agy talks to Antigravity's own endpoints", name)
+	case p.IsPool() && p.GeminiDir != "":
+		return fmt.Errorf("antigravity pool %q sets gemini_dir; a pool picks one of its members' directories", name)
 	case p.BaseURL != "":
 		return fmt.Errorf("provider %q sets base_url, which agy ignores; put the account in gemini_dir and sign in with agy", name)
 	case p.APIKey != "" || p.APIKeyRef != "":
@@ -356,7 +356,7 @@ func validateIsolation(name string, p Provider) error {
 	if p.GeminiDir != "" && p.Kind != KindAntigravity {
 		return fmt.Errorf("provider %q sets gemini_dir, which only applies to antigravity (claude uses config_dir, codex uses codex_home, pi uses pi_dir)", name)
 	}
-	if p.Kind == KindAntigravity && p.GeminiDir == "" {
+	if p.Kind == KindAntigravity && !p.IsPool() && p.GeminiDir == "" {
 		// Without it agy falls back to ~/.gemini, which is the machine's real
 		// installation: the launch would share its account and rewrite it.
 		return fmt.Errorf("provider %q is missing gemini_dir", name)
@@ -429,7 +429,7 @@ func validatePool(cfg *Config, name string, p Provider) error {
 		if mp.implicit && mp.Account == "" {
 			return fmt.Errorf("pool %q names %q, which resolves to no account", name, m)
 		}
-		if mp.BaseURL == "" && !mp.IsPool() {
+		if mp.BaseURL == "" && !mp.IsPool() && p.Kind != KindAntigravity {
 			return fmt.Errorf("pool %q names %q, which has no base_url (it signs in through the engine itself); a pool member needs an endpoint", name, m)
 		}
 	}

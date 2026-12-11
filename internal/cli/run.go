@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"syscall"
@@ -108,25 +110,38 @@ func execProviderWith(cfg *config.Config, name, variant string, args []string, s
 	if err := launchRefusal(name, p, core.QuickStatus(cfg, name), signIn); err != nil {
 		return err
 	}
-	key, err := secrets.Default().Resolve(p)
+	launchCfg, launchName, launchP := cfg, name, p
+	if p.Kind == config.KindAntigravity && p.IsPool() {
+		chosenName, chosenP, err := pickAntigravityMember(
+			context.Background(), cfg, name, p, defaultAgyRotatePath(), nil,
+		)
+		if err != nil {
+			return err
+		}
+		cp := *cfg
+		cp.Providers = maps.Clone(cfg.Providers)
+		cp.Providers[chosenName] = chosenP
+		launchCfg, launchName, launchP = &cp, chosenName, chosenP
+	}
+	key, err := secrets.Default().Resolve(launchP)
 	if err != nil {
-		return fmt.Errorf("resolve the key for %s: %w", name, err)
+		return fmt.Errorf("resolve the key for %s: %w", launchName, err)
 	}
 	// The one-shot override picked this launch; the engine's children must
 	// not inherit it.
 	o := launch.Options{Environ: withoutOverride(os.Environ()), Key: key}
-	if p.Kind == config.KindClaude {
+	if launchP.Kind == config.KindClaude {
 		if id, err := launch.NewSessionID(); err == nil {
 			o.SessionID = id
 		}
 	}
-	plan, err := launch.Build(cfg, name, variant, args, o)
+	plan, err := launch.Build(launchCfg, launchName, variant, args, o)
 	if err != nil {
 		return err
 	}
-	if home := p.HomeDir(); home != "" {
+	if home := launchP.HomeDir(); home != "" {
 		if err := os.MkdirAll(config.ExpandHome(home), 0o700); err != nil {
-			return fmt.Errorf("prepare %s directory %s: %w", name, home, err)
+			return fmt.Errorf("prepare %s directory %s: %w", launchName, home, err)
 		}
 	}
 	if err := plan.Prepare(); err != nil {

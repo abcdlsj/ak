@@ -431,6 +431,20 @@ type agyVersionKey struct {
 
 var agyVersionCache sync.Map // agyVersionKey -> bool (supports AGY_CLI_FORCE_FILE_TOKEN_STORAGE)
 
+// AgySupportsFileTokenStorage reports whether the resolved agy binary is >= 1.5.16,
+// which honors AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 without needing SSH_CONNECTION.
+func AgySupportsFileTokenStorage(s config.Settings, environ []string) bool {
+	eng := provider.EngineFor(config.KindAntigravity)
+	if eng == nil {
+		return false
+	}
+	bin, err := findBin(eng, s, envMap(environ))
+	if err != nil {
+		return false
+	}
+	return agySupportsFileTokenStorage(bin)
+}
+
 // agySupportsFileTokenStorage reports whether bin is agy >= 1.5.16, which
 // honors AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 without needing the SSH_CONNECTION
 // fallback (keeping local clipboard image paste and localhost OAuth intact).

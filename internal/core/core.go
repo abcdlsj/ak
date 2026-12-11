@@ -365,7 +365,7 @@ func Statuses(cfg *config.Config) map[string]Status {
 			Drift:      drift[CommandPath(cfg, name)],
 			NoKey:      noKey(cfg, p),
 			NoEngine:   !engineFound[p.Kind],
-			NeedsLogin: needsLogin(p),
+			NeedsLogin: needsLogin(cfg, p),
 		}
 	}
 	return out
@@ -375,7 +375,7 @@ func Statuses(cfg *config.Config) map[string]Status {
 // never reports drift; cheap enough for shell completion.
 func QuickStatus(cfg *config.Config, name string) Status {
 	p := cfg.Providers[name]
-	st := Status{NoKey: noKey(cfg, p), NeedsLogin: needsLogin(p)}
+	st := Status{NoKey: noKey(cfg, p), NeedsLogin: needsLogin(cfg, p)}
 	if eng := provider.EngineFor(p.Kind); eng == nil || findEngine(cfg, eng) == "" {
 		st.NoEngine = true
 	}
@@ -402,13 +402,42 @@ func noKey(cfg *config.Config, p config.Provider) bool {
 
 // needsLogin reports whether an engine that signs in itself has nothing to
 // sign in with yet. An antigravity provider keeps its credential in its own
-// gemini_dir, so its presence is the whole test.
-func needsLogin(p config.Provider) bool {
-	if p.Kind != config.KindAntigravity || p.GeminiDir == "" {
+// gemini_dir, so its presence is the whole test; an antigravity pool needs
+// login only when none of its members are signed in.
+func needsLogin(cfg *config.Config, p config.Provider) bool {
+	if p.Kind != config.KindAntigravity {
+		return false
+	}
+	if p.IsPool() {
+		return needsLoginPool(cfg, p, 0)
+	}
+	if p.GeminiDir == "" {
 		return false
 	}
 	_, err := provider.ReadAntigravityToken(config.ExpandHome(p.GeminiDir))
 	return err != nil
+}
+
+func needsLoginPool(cfg *config.Config, p config.Provider, depth int) bool {
+	if depth > config.MaxPoolDepth || len(p.Members) == 0 {
+		return true
+	}
+	for _, m := range p.Members {
+		mp, ok := cfg.Providers[m]
+		if !ok {
+			continue
+		}
+		if mp.IsPool() {
+			if !needsLoginPool(cfg, mp, depth+1) {
+				return false
+			}
+			continue
+		}
+		if !needsLogin(cfg, mp) {
+			return false
+		}
+	}
+	return true
 }
 
 // findEngine returns the engine binary the commands would run, or "".

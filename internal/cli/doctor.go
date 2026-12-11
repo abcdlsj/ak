@@ -564,6 +564,9 @@ func doctorAntigravity(d *doctor, cfg *config.Config) {
 	allFine := true
 	for _, name := range names {
 		p := cfg.Providers[name]
+		if p.IsPool() {
+			continue
+		}
 		dir := config.ExpandHome(p.GeminiDir)
 		byDir[dir] = append(byDir[dir], name)
 		if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -609,7 +612,7 @@ func doctorAntigravity(d *doctor, cfg *config.Config) {
 	// problem.
 	var wanting []string
 	for _, name := range names {
-		if p := cfg.Providers[name]; p.Quota == "" && p.QuotaCmd == "" {
+		if p := cfg.Providers[name]; !p.IsPool() && p.Quota == "" && p.QuotaCmd == "" {
 			wanting = append(wanting, name)
 		}
 	}

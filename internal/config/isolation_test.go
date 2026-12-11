@@ -37,7 +37,7 @@ func TestValidateIsolation(t *testing.T) {
 		"claude native with key": {Kind: KindClaude, ConfigDir: "/x", APIKey: "k"},
 		"codex native with key":  {Kind: KindCodex, CodexHome: "/x", APIKey: "k"},
 		"pi native with key":     {Kind: KindPi, PiDir: "/x", APIKey: "k"},
-		"agy as pool":            {Kind: KindAntigravity, GeminiDir: "/x", Members: []string{"b"}},
+		"agy pool with dir":      {Kind: KindAntigravity, GeminiDir: "/x", Members: []string{"b"}},
 		"agy effort variant":     {Kind: KindAntigravity, GeminiDir: "/x", Variants: map[string]Variant{"high": {Model: "m"}}},
 		"routing key in layer":   {Kind: KindClaude, BaseURL: "https://a", APIKey: "k", Settings: map[string]any{"env": map[string]any{"ANTHROPIC_BASE_URL": "https://b"}}},
 		"auth token in layer":    {Kind: KindClaude, BaseURL: "https://a", APIKey: "k", Settings: map[string]any{"env": map[string]any{"ANTHROPIC_AUTH_TOKEN": "x"}}},
