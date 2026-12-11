@@ -318,20 +318,16 @@ would be one account. `ak doctor` checks both.
 
 Three details are worth knowing. agy normally keeps its credential in the OS
 keyring, which holds one account per user; the launch exports
-`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` (and `SSH_CONNECTION` for older agy
-releases before 1.5.16), which makes agy read and write the file in `gemini_dir`
-instead, so the machine's own `~/.gemini` sign-in is never touched. Because
-`SSH_CONNECTION` tells agy it is on a remote session, an interactive sign-in
-asks for the browser's code to be pasted back rather than calling back into the
-terminal, and its paste key cannot read this Mac's clipboard: text still arrives
-through the terminal's own paste, but an image on the clipboard does not, since
-agy looks for one in the X11 or Wayland clipboard a remote session would
-forward. On agy 1.5.16+, emptying `[providers.work.env] SSH_CONNECTION = ""`
-gives the local clipboard and browser callback back while keeping file-based
-isolation via `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`; emptying both takes the
-isolation away as well, because agy then reads and writes the account this Mac's
-keyring holds, the one `~/.gemini` uses, which is also the allowance a
-`quota = "antigravity"` read would report.
+`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, which makes agy 1.5.16+ read and write
+the file in `gemini_dir` instead without pretending to be a remote session, so
+local clipboard images, browser OAuth callbacks and `~/.gemini` isolation all
+work together. On older agy releases (< 1.5.16), ak falls back to exporting
+`SSH_CONNECTION` as well (which tells agy it is on a remote session, so
+clipboard images and localhost OAuth callbacks are unavailable unless you clear
+`[providers.work.env] SSH_CONNECTION = ""`, which also disables isolation on
+those older releases). Clearing `AGY_CLI_FORCE_FILE_TOKEN_STORAGE = ""` (and
+`SSH_CONNECTION = ""` on older releases) disables isolation and falls back to
+the Mac's keyring (`~/.gemini`).
 
 `--gemini_dir` is not in `agy --help`; `ak doctor` asks agy whether it still
 takes it, since a release that dropped it would send every provider to

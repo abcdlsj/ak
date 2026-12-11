@@ -4,13 +4,17 @@
 package launch
 
 import (
+	"context"
 	"crypto/rand"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/abcdlsj/ak/internal/config"
 	"github.com/abcdlsj/ak/internal/provider"
@@ -122,6 +126,9 @@ func Build(cfg *config.Config, name, variant string, args []string, o Options) (
 	lArgs := l.Args
 	var prepareLinks []FileLink
 	if p.Kind == config.KindAntigravity {
+		if _, explicit := p.Env[provider.EnvSSHConnection]; !explicit && agySupportsFileTokenStorage(bin) {
+			set = dropEnvKV(set, provider.EnvSSHConnection)
+		}
 		if callerDir := antigravityCallerGeminiDir(args); callerDir != "" {
 			providerDir := config.ExpandHome(p.GeminiDir)
 			lArgs = stripGeminiDirFlag(lArgs)
@@ -414,4 +421,69 @@ func syncFileSymlink(src, dst string) error {
 		return err
 	}
 	return nil
+}
+
+type agyVersionKey struct {
+	bin     string
+	modUnix int64
+	size    int64
+}
+
+var agyVersionCache sync.Map // agyVersionKey -> bool (supports AGY_CLI_FORCE_FILE_TOKEN_STORAGE)
+
+// agySupportsFileTokenStorage reports whether bin is agy >= 1.5.16, which
+// honors AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 without needing the SSH_CONNECTION
+// fallback (keeping local clipboard image paste and localhost OAuth intact).
+func agySupportsFileTokenStorage(bin string) bool {
+	var key agyVersionKey
+	if fi, err := os.Stat(bin); err == nil {
+		key = agyVersionKey{bin: bin, modUnix: fi.ModTime().UnixNano(), size: fi.Size()}
+		if v, ok := agyVersionCache.Load(key); ok {
+			return v.(bool)
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "--version").Output()
+	supported := false
+	if err == nil {
+		if maj, min, pat, ok := parseSemver(string(out)); ok {
+			supported = maj > 1 || (maj == 1 && (min > 5 || (min == 5 && pat >= 16)))
+		}
+	}
+	if key.bin != "" {
+		agyVersionCache.Store(key, supported)
+	}
+	return supported
+}
+
+func parseSemver(s string) (major, minor, patch int, ok bool) {
+	for _, field := range strings.Fields(s) {
+		token := strings.TrimPrefix(strings.TrimSpace(field), "v")
+		if i := strings.IndexAny(token, "-+"); i >= 0 {
+			token = token[:i]
+		}
+		parts := strings.Split(token, ".")
+		if len(parts) < 3 {
+			continue
+		}
+		maj, err1 := strconv.Atoi(parts[0])
+		min, err2 := strconv.Atoi(parts[1])
+		pat, err3 := strconv.Atoi(parts[2])
+		if err1 == nil && err2 == nil && err3 == nil {
+			return maj, min, pat, true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+func dropEnvKV(in []provider.KV, key string) []provider.KV {
+	out := make([]provider.KV, 0, len(in))
+	for _, kv := range in {
+		if kv.Key == key {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }

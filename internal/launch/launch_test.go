@@ -387,3 +387,45 @@ func TestAgyLaunchCallerGeminiDir(t *testing.T) {
 		t.Errorf("expected no PrepareLinks after --, got %+v", pDash.PrepareLinks)
 	}
 }
+
+func TestAgyLaunchOmitsSSHConnectionOnModernAgy(t *testing.T) {
+	dir := t.TempDir()
+	modernBin := filepath.Join(dir, "agy-modern")
+	if err := os.WriteFile(modernBin, []byte("#!/bin/sh\necho 1.5.29\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyBin := filepath.Join(dir, "agy-legacy")
+	if err := os.WriteFile(legacyBin, []byte("#!/bin/sh\necho 1.5.15\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := fixture(t)
+	cfg.Settings.AntigravityBin = modernBin
+	cfg.Providers["work"] = config.Provider{Kind: config.KindAntigravity, GeminiDir: "/tmp/agy-work"}
+
+	p := build(t, cfg, "work", Options{}, "-p", "hi")
+	if envOf(p)["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] != "1" {
+		t.Errorf("modern agy lost AGY_CLI_FORCE_FILE_TOKEN_STORAGE: %v", envOf(p))
+	}
+	if _, ok := envOf(p)["SSH_CONNECTION"]; ok {
+		t.Errorf("modern agy should omit SSH_CONNECTION so local clipboard images work, got %q", envOf(p)["SSH_CONNECTION"])
+	}
+
+	// Explicit user override in provider env is still respected on modern agy.
+	cfg.Providers["custom"] = config.Provider{
+		Kind:      config.KindAntigravity,
+		GeminiDir: "/tmp/agy-custom",
+		Env:       map[string]string{"SSH_CONNECTION": "10.0.0.1 1 10.0.0.1 22"},
+	}
+	pCustom := build(t, cfg, "custom", Options{}, "-p", "hi")
+	if got := envOf(pCustom)["SSH_CONNECTION"]; got != "10.0.0.1 1 10.0.0.1 22" {
+		t.Errorf("explicit SSH_CONNECTION override = %q, want 10.0.0.1 1 10.0.0.1 22", got)
+	}
+
+	// Legacy agy (< 1.5.16) still receives the SSH_CONNECTION fallback.
+	cfg.Settings.AntigravityBin = legacyBin
+	pLegacy := build(t, cfg, "work", Options{}, "-p", "hi")
+	if envOf(pLegacy)["SSH_CONNECTION"] == "" {
+		t.Errorf("legacy agy (< 1.5.16) should keep SSH_CONNECTION fallback")
+	}
+}
