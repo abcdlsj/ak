@@ -30,6 +30,7 @@ import (
 	"github.com/abcdlsj/ak/internal/config"
 	"github.com/abcdlsj/ak/internal/quota"
 	"github.com/abcdlsj/ak/internal/secrets"
+	"github.com/abcdlsj/ak/internal/translate"
 )
 
 // halfLife is how fast a member's served count stops counting against it when
@@ -376,20 +377,24 @@ func (s *Server) handlePool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	started := time.Now()
 	conv := conversationKey(r, body)
 	routes := s.st.candidates(cfg, name, p, conv)
 	if len(routes) == 0 {
 		http.Error(w, "ak: pool "+name+" has no members", http.StatusServiceUnavailable)
 		return
 	}
+	clientProto, count, protoOK := poolRequestProtocol(tail)
+	var reqMeta struct {
+		Model string `json:"model"`
+	}
+	if protoOK {
+		_ = json.Unmarshal(body, &reqMeta)
+	}
 	build := func(rt route) (leg, error) {
 		mp := rt.p
 		if mp.BaseURL == "" && mp.Kind == "" {
 			mp = cfg.Providers[rt.member]
-		}
-		target := strings.TrimRight(mp.BaseURL, "/") + "/" + tail
-		if r.URL.RawQuery != "" {
-			target += "?" + r.URL.RawQuery
 		}
 		// What the member is asked for: the pool's mapping of it, else the
 		// model the member was set up with. Only a member that names neither
@@ -399,19 +404,101 @@ func (s *Server) handlePool(w http.ResponseWriter, r *http.Request) {
 		if model == "" {
 			model = mp.Model
 		}
+		if protoOK && mp.Account != "" {
+			effModel := model
+			if effModel == "" {
+				effModel = reqMeta.Model
+			}
+			if lg, _, err := s.accountLeg(cfg, clientProto, count, r, body, rt.member, mp.Account, effModel); err == nil {
+				return lg, nil
+			} else if _, isRefused := err.(*refusedError); isRefused {
+				return leg{}, err
+			}
+		}
+		upProto := protocolOf(mp)
+		if protoOK && upProto != clientProto {
+			if count && upProto != translate.Anthropic {
+				return leg{}, fmt.Errorf("member %s has no Anthropic endpoint to count tokens", rt.member)
+			}
+			effModel := model
+			if effModel == "" {
+				effModel = reqMeta.Model
+			}
+			translated, err := translate.Request(clientProto, upProto, body, effModel)
+			if err != nil {
+				return leg{}, fmt.Errorf("cannot translate %s to %s: %w", clientProto, upProto, err)
+			}
+			return leg{
+				member:   rt.member,
+				p:        mp,
+				target:   endpoint(mp, upProto, count),
+				body:     translated,
+				model:    effModel,
+				protocol: string(upProto),
+				reply:    func(w http.ResponseWriter) replyWriter { return newTranslated(w, upProto, clientProto, effModel) },
+				header: func(h http.Header) {
+					h.Del("Cookie")
+					if upProto == translate.Anthropic && h.Get("Anthropic-Version") == "" {
+						h.Set("Anthropic-Version", "2023-06-01")
+					}
+				},
+			}, nil
+		}
+		target := strings.TrimRight(mp.BaseURL, "/") + "/" + tail
+		if r.URL.RawQuery != "" {
+			target += "?" + r.URL.RawQuery
+		}
 		out := body
 		if model != "" {
 			out = rewriteModel(body, model)
 		}
 		return leg{member: rt.member, p: mp, target: target, body: out,
-			model: model, protocol: string(protocolOf(mp))}, nil
+			model: model, protocol: string(upProto)}, nil
 	}
-	s.relay(w, r, s.st, name, routes, conv, build, func(status int, retryAfter time.Duration, msg string) {
+	t := newTap(w)
+	member := s.relay(t, r, s.st, name, routes, conv, build, func(status int, retryAfter time.Duration, msg string) {
 		if retryAfter > 0 {
-			w.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
+			t.Header().Set("Retry-After", strconv.Itoa(int(retryAfter.Seconds())))
 		}
-		http.Error(w, "ak: pool "+name+msg, status)
+		http.Error(t, "ak: pool "+name+msg, status)
 	})
+	if count {
+		return
+	}
+	first := t.first
+	if first.IsZero() {
+		first = time.Now()
+	}
+	s.lat.add(name, first.Sub(started), time.Since(started))
+	u := t.done()
+	if member != "" && conv != "" {
+		cache := u.CacheRead + u.CacheWrite
+		if u.CacheWrite == 0 {
+			cache += u.Input
+		}
+		if cache > 0 {
+			s.st.noteCache(name, member, conv, cache)
+		}
+	}
+}
+
+// poolRequestProtocol identifies the wire protocol of a local pool request
+// path so handlePool can translate across protocols and consult refusal memory
+// the same way ak serve does. Non-model paths return ok=false and pass through.
+func poolRequestProtocol(tail string) (translate.Protocol, bool, bool) {
+	clean := strings.TrimPrefix(strings.TrimLeft(tail, "/"), "v1/")
+	switch clean {
+	case "messages":
+		return translate.Anthropic, false, true
+	case "messages/count_tokens":
+		return translate.Anthropic, true, true
+	case "responses":
+		return translate.Responses, false, true
+	case "chat/completions":
+		return translate.Chat, false, true
+	default:
+		return "", false, false
+	}
 }
 
 // leg is one way to answer a request: the concrete provider whose key it

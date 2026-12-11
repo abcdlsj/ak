@@ -352,3 +352,45 @@ func TestPoolMemberNamesAModelOfAnAccount(t *testing.T) {
 		t.Errorf("names = %v, want the pool alone", got)
 	}
 }
+
+// A local pool translates between protocols the same way ak serve does: an
+// Anthropic client hitting /p/<pool>/v1/messages can be answered by a Chat
+// member without manual protocol wiring.
+func TestPoolTranslatesCrossProtocol(t *testing.T) {
+	var gotPath string
+	var gotBody string
+	chatUp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		b, _ := io.ReadAll(r.Body)
+		gotBody = string(b)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"chat-m","choices":[{"index":0,"message":{"role":"assistant","content":"hello from chat"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	t.Cleanup(chatUp.Close)
+
+	cfg := &config.Config{
+		Version:  config.Version,
+		Settings: config.Settings{Prefix: "ak-"},
+		Providers: map[string]config.Provider{
+			"chat-member": {Kind: config.KindPi, PiAPI: "openai-completions", BaseURL: chatUp.URL, APIKey: "sk-chat", Model: "chat-m"},
+			"pool":        {Kind: config.KindPi, PiAPI: "anthropic-messages", Model: "pool-m", Members: []string{"chat-member"}},
+		},
+	}
+	cfg.Resolve()
+	if err := config.Validate(cfg); err != nil {
+		t.Fatalf("cross-protocol pool should validate: %v", err)
+	}
+	rec := post(New(cfg).Handler(), "/p/pool/v1/messages", `{"model":"pool-m","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if gotPath != "/chat/completions" {
+		t.Errorf("upstream path = %q, want /chat/completions", gotPath)
+	}
+	if !strings.Contains(gotBody, `"model":"chat-m"`) {
+		t.Errorf("upstream body = %s, want translated model chat-m", gotBody)
+	}
+	if !strings.Contains(rec.Body.String(), `"hello from chat"`) || !strings.Contains(rec.Body.String(), `"type":"message"`) {
+		t.Errorf("translated anthropic response = %s", rec.Body.String())
+	}
+}

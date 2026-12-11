@@ -357,18 +357,22 @@ func (s *Server) serviceLeg(cfg *config.Config, proto translate.Protocol, count 
 	if err != nil || ref.Account == "" {
 		return leg{}, "", fmt.Errorf("no account for %q", member)
 	}
+	return s.accountLeg(cfg, proto, count, r, body, member, ref.Account, ref.Model)
+}
+
+func (s *Server) accountLeg(cfg *config.Config, proto translate.Protocol, count bool, r *http.Request, body []byte, member, account, requestedModel string) (leg, string, error) {
 	var refused []string
 	sawEndpoint, sawModel := false, false
 	for _, upProto := range append([]translate.Protocol{proto}, nearest[proto]...) {
 		if count && upProto != translate.Anthropic {
 			continue
 		}
-		up, ok := cfg.OnAccountProtocol(ref.Account, string(upProto))
+		up, ok := cfg.OnAccountProtocol(account, string(upProto))
 		if !ok {
 			continue
 		}
 		sawEndpoint = true
-		model := ref.Model
+		model := requestedModel
 		if model == "" {
 			model = up.Model
 		}
@@ -376,7 +380,7 @@ func (s *Server) serviceLeg(cfg *config.Config, proto translate.Protocol, count 
 			continue
 		}
 		sawModel = true
-		if x, blocked := s.ref.get(ref.Account, model, string(upProto)); blocked {
+		if x, blocked := s.ref.get(account, model, string(upProto)); blocked {
 			refused = append(refused, fmt.Sprintf("%s on %s (%s)", model, upProto, x.Reason))
 			continue
 		}
@@ -394,6 +398,7 @@ func (s *Server) serviceLeg(cfg *config.Config, proto translate.Protocol, count 
 			}
 			return lg, model, nil
 		}
+		var err error
 		lg.body, err = translate.Request(proto, upProto, body, model)
 		if err != nil {
 			return leg{}, model, fmt.Errorf("cannot translate %s to %s: %w", proto, upProto, err)
@@ -402,17 +407,17 @@ func (s *Server) serviceLeg(cfg *config.Config, proto translate.Protocol, count 
 		return lg, model, nil
 	}
 	if len(refused) > 0 {
-		return leg{}, "", &refusedError{account: ref.Account, what: strings.Join(refused, ", ")}
+		return leg{}, "", &refusedError{account: account, what: strings.Join(refused, ", ")}
 	}
 	switch {
 	case count && !sawEndpoint:
-		return leg{}, "", fmt.Errorf("account %s has no Anthropic endpoint to count tokens", ref.Account)
+		return leg{}, "", fmt.Errorf("account %s has no Anthropic endpoint to count tokens", account)
 	case !sawEndpoint:
-		return leg{}, "", fmt.Errorf("account %s serves no endpoint", ref.Account)
+		return leg{}, "", fmt.Errorf("account %s serves no endpoint", account)
 	case !sawModel:
-		return leg{}, "", fmt.Errorf("account %s has no default model for %s; name one as %s/<model>", ref.Account, proto, ref.Account)
+		return leg{}, "", fmt.Errorf("account %s has no default model for %s; name one as %s/<model>", account, proto, account)
 	}
-	return leg{}, "", fmt.Errorf("account %s serves no endpoint in %s", ref.Account, proto)
+	return leg{}, "", fmt.Errorf("account %s serves no endpoint in %s", account, proto)
 }
 
 // refusedError is an account that will not serve a model, as it already said:

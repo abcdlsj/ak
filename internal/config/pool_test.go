@@ -45,7 +45,6 @@ func TestValidatePoolErrors(t *testing.T) {
 		{"duplicate member", Provider{Kind: KindClaude, Members: []string{"a", "a"}}},
 		{"bad strategy", Provider{Kind: KindClaude, Members: []string{"a"}, Strategy: "random"}},
 		{"mapping for non-member", Provider{Kind: KindClaude, Members: []string{"a"}, MemberModels: map[string]string{"z": "m"}}},
-		{"wire mismatch", Provider{Kind: KindCodex, Members: []string{"c"}, WireAPI: "chat"}},
 		{"bad pool wire_api", Provider{Kind: KindCodex, Members: []string{"c"}, WireAPI: "grpc"}},
 		{"bad env name", Provider{Kind: KindClaude, Members: []string{"a"}, Env: map[string]string{"A B": "x"}}},
 	}

@@ -381,24 +381,6 @@ func validateIsolation(name string, p Provider) error {
 	return nil
 }
 
-// wireOf is the protocol a provider speaks to its upstream, defaults filled
-// in, so a pool can require its members to speak the same.
-func wireOf(p Provider) string {
-	switch p.Kind {
-	case KindCodex:
-		if p.WireAPI == "" {
-			return "responses"
-		}
-		return p.WireAPI
-	case KindPi:
-		if p.PiAPI == "" {
-			return "anthropic-messages"
-		}
-		return p.PiAPI
-	}
-	return ""
-}
-
 // quotaRe constrains a quota source id; unknown ids are caught with a
 // clear message when the source is resolved, not here.
 var quotaRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
@@ -449,9 +431,6 @@ func validatePool(cfg *Config, name string, p Provider) error {
 		}
 		if mp.BaseURL == "" && !mp.IsPool() {
 			return fmt.Errorf("pool %q names %q, which has no base_url (it signs in through the engine itself); a pool member needs an endpoint", name, m)
-		}
-		if w, mw := wireOf(p), wireOf(mp); w != mw {
-			return fmt.Errorf("pool %q speaks %s but member %q speaks %s; pools do not translate between protocols", name, w, m, mw)
 		}
 	}
 	for m := range p.MemberModels {
