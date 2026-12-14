@@ -85,60 +85,66 @@ Run with no arguments to open the launcher.`,
 	}
 
 	root.AddGroup(
-		&cobra.Group{ID: "launch", Title: "Launch and bindings:"},
-		&cobra.Group{ID: "providers", Title: "Providers and accounts:"},
-		&cobra.Group{ID: "status", Title: "Health, balance and usage:"},
-		&cobra.Group{ID: "service", Title: "Gateway and service:"},
-		&cobra.Group{ID: "setup", Title: "Shell and repair:"},
+		&cobra.Group{ID: "core", Title: "Core:"},
+		&cobra.Group{ID: "inspect", Title: "Quota, health and usage:"},
+		&cobra.Group{ID: "setup", Title: "Accounts, service and shell:"},
 	)
 
-	root.AddCommand(withGroup("launch",
-		newUICmd(),
+	root.AddCommand(withGroup("core",
+		newUseCmd(),
 		newListCmd(),
 		newShowCmd(),
+		newStatusCmd(),
+		newAddCmd(),
+		newEditCmd(),
+		newRemoveCmd(),
+		newLoginCmd(),
+	)...)
+	root.AddCommand(withGroup("inspect",
+		newQuotaCmd(),
+		newUsageCmd(),
+		newCheckCmd(),
+		newDoctorCmd(),
+		newModelsCmd(),
+	)...)
+	root.AddCommand(withGroup("setup",
+		newAccountsCmd(),
+		newImportCmd(),
+		newServeCmd(),
+		newInstallCmd(),
+		newSyncCmd(),
+	)...)
+	// Secondary and compatibility commands remain fully functional, kept out of
+	// the primary `--help` surface to keep onboarding crisp.
+	root.AddCommand(hidden(
+		newUICmd(),
 		newBindCmd(),
 		newUnbindCmd(),
 		newDefaultCmd(),
 		newWhichCmd(),
 		newEnvCmd(),
 		newACPCmd(),
-	)...)
-	root.AddCommand(withGroup("providers",
-		newAddCmd(),
-		newEditCmd(),
-		newRemoveCmd(),
-		newRenameCmd(),
-		newLoginCmd(),
-		newLogoutCmd(),
-		newAccountsCmd(),
 		newAgyCmd(),
+		newLogoutCmd(),
+		newRenameCmd(),
 		newVendorCmd(),
-		newImportCmd(),
-	)...)
-	root.AddCommand(withGroup("status",
-		newStatusCmd(),
-		newQuotaCmd(),
-		newCheckCmd(),
-		newModelsCmd(),
-		newUsageCmd(),
-		newDoctorCmd(),
-	)...)
-	root.AddCommand(withGroup("service",
-		newServeCmd(),
 		newRemoteCmd(),
-	)...)
-	root.AddCommand(withGroup("setup",
-		newInstallCmd(),
 		newUninstallCmd(),
 		newInitCmd(),
 		newHookCmd(),
-		newSyncCmd(),
 	)...)
 	root.AddCommand(
 		newRecordSessionCmd(),
 		newEngineCmd(),
 	)
 	return root
+}
+
+func hidden(cmds ...*cobra.Command) []*cobra.Command {
+	for _, c := range cmds {
+		c.Hidden = true
+	}
+	return cmds
 }
 
 func withGroup(groupID string, cmds ...*cobra.Command) []*cobra.Command {

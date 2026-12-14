@@ -428,7 +428,7 @@ its vendor (kimi, commandcode, dpsk), the provider pi knows, or its host.
 			if name, err = core.NameFor(cfg, name, p); err != nil {
 				return err
 			}
-			if (native || p.Kind == config.KindAntigravity) && p.HomeDir() == "" {
+			if !p.IsPool() && (native || p.Kind == config.KindAntigravity) && p.HomeDir() == "" {
 				p.SetHomeDir(config.DefaultHomeDir(p.Kind, name))
 			}
 			if err := core.Add(cfg, name, p); err != nil {
