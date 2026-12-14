@@ -193,9 +193,11 @@ func (a *app) home() *providersPage { return a.pages[pageHome].(*providersPage) 
 
 func (a *app) Init() tea.Cmd {
 	cmds := []tea.Cmd{a.loadUsage(), a.loadStatuses(), a.spinner.Tick, a.poolStatsTick(), a.refreshRoutes()}
-	// With nothing configured, start by adding a provider: preset, key, done.
+	// With nothing configured, open the discovery & onboarding overlay.
 	if len(a.cfg.Providers) == 0 {
-		cmds = append(cmds, a.open(newFormOverlay(NewDraft(""))))
+		cmds = append(cmds, a.open(newWelcomeOverlay()))
+	} else {
+		cmds = append(cmds, a.quotas.read(a.cfg))
 	}
 	return tea.Batch(cmds...)
 }
@@ -446,7 +448,11 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return a, a.show((a.active + 1) % len(a.pages))
 		case "shift+tab":
 			return a, a.show((a.active + len(a.pages) - 1) % len(a.pages))
-		case "u":
+		case "1":
+			return a, a.show(pageHome)
+		case "2":
+			return a, a.show(pageAccounts)
+		case "3", "u":
 			return a, a.show(pageUsage)
 		case "esc":
 			if a.active != pageHome && !a.pages[a.active].consumesEsc() {
@@ -499,8 +505,8 @@ func (a *app) View() string {
 	return appStyle.Render(lipgloss.JoinVertical(lipgloss.Left, header, "", body, "", footer))
 }
 
-// header shows the product name and the page tabs, the active one filled,
-// with the current directory on the right and a rule under them.
+// header shows the product name, numbered page tabs, and a compact context bar
+// on the right with current directory, active bindings and gateway status.
 func (a *app) header(width int) string {
 	row := titleStyle.Render("ak") + " "
 	for i, p := range a.pages {
@@ -508,16 +514,31 @@ func (a *app) header(width int) string {
 		if i == a.active {
 			style = chipActiveStyle
 		}
-		row += " " + style.Render(p.title())
+		row += " " + style.Render(fmt.Sprintf("%d %s", i+1, p.title()))
 	}
 	if a.usage.loading && a.active != pageHome {
-		row += "  " + a.spinner.View() + dimStyle.Render(" scanning logs")
+		row += "  " + a.spinner.View() + dimStyle.Render(" scanning")
 	}
+	var ctxParts []string
 	if a.wd != "" {
-		dir := shortHome(a.wd)
+		ctxParts = append(ctxParts, shortHome(a.wd))
+	}
+	for _, k := range config.Kinds {
+		if b := a.bound[k]; b != "" {
+			ctxParts = append(ctxParts, k.CommandName()+"→"+b)
+		}
+	}
+	if a.hasPools() {
+		if a.poolStatsErr == nil && a.poolStats != nil {
+			ctxParts = append(ctxParts, okStyle.Render("gw ●"))
+		} else {
+			ctxParts = append(ctxParts, dimStyle.Render("gw ○"))
+		}
+	}
+	if len(ctxParts) > 0 {
 		avail := width - lipgloss.Width(row) - 2
-		if avail >= 10 {
-			right := dimStyle.Render(truncate(dir, avail))
+		if avail >= 12 {
+			right := dimStyle.Render(truncate(strings.Join(ctxParts, " · "), avail))
 			row = spread(row, right, width)
 		}
 	}

@@ -501,20 +501,14 @@ func homeTitle(kind config.Kind) string {
 	return "Home directory"
 }
 
-// endpointGroup asks for a provider's own upstream, or the members of a pool.
+// endpointGroup asks for a provider's own upstream (endpoint + key first).
+// Pools are created and edited in the dedicated visual pool editor instead.
 func (d *Draft) endpointGroup() *huh.Group {
 	keyDesc := "Or a reference: env:NAME, cmd:..., keychain:..."
 	if d.existing {
 		keyDesc = "Blank keeps the current key. " + keyDesc
 	}
 	return huh.NewGroup(
-		huh.NewInput().Title("Pool members").Value(&d.Members).
-			Description("Comma-separated provider names; blank for a normal provider"),
-		huh.NewInput().Title("Member models").Value(&d.Maps).
-			Description("Optional, member=model pairs: what to ask each member for. Blank uses the member's own model"),
-		selectOf("Pool strategy", &d.Strategy,
-			huh.NewOption("order", config.StrategyOrder), huh.NewOption("rotate", config.StrategyRotate),
-			huh.NewOption("least-used", config.StrategyLeastUsed), huh.NewOption("smart", config.StrategySmart)),
 		huh.NewInput().Title("API endpoint").Value(&d.BaseURL).
 			Validate(func(s string) error {
 				if strings.TrimSpace(s) != "" || len(splitMembers(d.Members)) > 0 {
@@ -524,14 +518,14 @@ func (d *Draft) endpointGroup() *huh.Group {
 				if d.Kind == string(config.KindPi) || d.Kind == string(config.KindAntigravity) {
 					return nil
 				}
-				return errors.New("required unless the provider is a pool")
+				return errors.New("API endpoint is required")
 			}),
 		huh.NewInput().Title("API key").Value(&d.Key).Description(keyDesc).
 			EchoMode(huh.EchoModePassword),
 		huh.NewInput().Title("Balance source").Value(&d.Quota).
-			Description("A quota source id, or off; blank auto-detects"),
+			Description("Optional quota source id, or off; blank auto-detects"),
 		huh.NewInput().Title("Balance command").Value(&d.QuotaCmd).
-			Description("Optional shell command printing the balance as JSON or a number"),
+			Description("Optional shell command printing balance as JSON or a number"),
 	)
 }
 
@@ -546,7 +540,7 @@ func reasoningOptions() []huh.Option[string] {
 // variantOptions lists "ask each time" plus the built-in levels and the
 // provider's custom variants, in a stable order.
 func variantOptions(levels []string, custom map[string]config.Variant) []huh.Option[string] {
-	opts := []huh.Option[string]{huh.NewOption("(ask each launch)", "")}
+	opts := []huh.Option[string]{huh.NewOption("(engine default)", "")}
 	for _, l := range levels {
 		opts = append(opts, huh.NewOption(l, l))
 	}

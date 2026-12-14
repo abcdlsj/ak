@@ -17,16 +17,20 @@ import (
 // The balances are read the first time the page is shown and again on r.
 type accountsPage struct {
 	cursor int
+	wall   bool // full-screen quota card wall mode (toggled with w)
 }
 
 func newAccountsPage() *accountsPage { return &accountsPage{} }
 
-func (p *accountsPage) title() string     { return "Accounts" }
+func (p *accountsPage) title() string     { return "Accounts & Quota" }
 func (p *accountsPage) capturing() bool   { return false }
-func (p *accountsPage) consumesEsc() bool { return false }
+func (p *accountsPage) consumesEsc() bool { return p.wall }
 
 func (p *accountsPage) help() []string {
-	return []string{"a sign in", "enter sign in again", "m model", "n new provider", "d remove", "r refresh"}
+	if p.wall {
+		return []string{"w list view", "p new pool", "r refresh", "esc list"}
+	}
+	return []string{"a sign in", "enter renew", "m model", "n provider", "p new pool", "w card wall", "d remove", "r refresh"}
 }
 
 // shown reads the balances the first time the page is opened: a key away
@@ -69,6 +73,16 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 		return nil
 	case "a":
 		return a.open(newLoginOverlay(vendor.Vendor{}, "", nil))
+	case "w":
+		p.wall = !p.wall
+		return nil
+	case "esc":
+		if p.wall {
+			p.wall = false
+			return nil
+		}
+	case "p":
+		return a.open(newPoolEditorOverlay(a.cfg, "", config.KindClaude))
 	case "r":
 		return a.quotas.read(a.cfg)
 	}
@@ -116,9 +130,12 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 }
 
 func (p *accountsPage) view(a *app, width, height int) string {
-	cards := a.quotas.cards
+	cards := a.quotas.shown()
 	if len(cards) == 0 {
 		return dimStyle.Render("No accounts yet. Press a to sign in to a vendor; its providers then share one key and one balance.")
+	}
+	if p.wall {
+		return p.wallView(a, cards, width, height)
 	}
 	sel, _ := p.selected(a)
 	list := p.list(a, cards, max(width-cardWidth-2, 24), height)
@@ -126,6 +143,35 @@ func (p *accountsPage) view(a *app, width, height int) string {
 		return list + "\n" + sel.view(a.spinner.View())
 	}
 	return lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(width-cardWidth-2).Render(list), "  ", sel.view(a.spinner.View()))
+}
+
+func (p *accountsPage) wallView(a *app, cards []*card, width, _ int) string {
+	cols := max(width/(cardWidth+2), 1)
+	spin := a.spinner.View()
+	var rows []string
+	for i := 0; i < len(cards); i += cols {
+		end := min(i+cols, len(cards))
+		var rowCards []string
+		for _, c := range cards[i:end] {
+			rowCards = append(rowCards, c.view(spin))
+		}
+		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, interleave(rowCards, "  ")...))
+	}
+	return strings.Join(rows, "\n\n")
+}
+
+func interleave(items []string, sep string) []string {
+	if len(items) <= 1 {
+		return items
+	}
+	out := make([]string, 0, len(items)*2-1)
+	for i, s := range items {
+		if i > 0 {
+			out = append(out, sep)
+		}
+		out = append(out, s)
+	}
+	return out
 }
 
 // list is one row per holder: its mark, name, what it is and who uses it,

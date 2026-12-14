@@ -44,8 +44,8 @@ func press(a *app, keys ...string) {
 
 func TestLaunchWithVariant(t *testing.T) {
 	a := newApp(testConfig())
-	// beta, then the picker: default, minimal, low.
-	press(a, "down", "enter", "down", "down", "enter")
+	// beta, press v to pick variant: default, minimal, low.
+	press(a, "down", "v", "down", "down", "enter")
 	if got := a.selection; got.Provider != "beta" || got.Variant != "low" {
 		t.Fatalf("selection = %+v, want beta/low", got)
 	}
@@ -53,7 +53,7 @@ func TestLaunchWithVariant(t *testing.T) {
 
 func TestPickerEscReturnsToList(t *testing.T) {
 	a := newApp(testConfig())
-	press(a, "enter", "esc")
+	press(a, "v", "esc")
 	if a.overlay != nil || a.selection.Provider != "" || a.quitting {
 		t.Fatalf("esc should close the picker only: overlay=%v selection=%+v", a.overlay, a.selection)
 	}
@@ -70,22 +70,27 @@ func TestFilterCapturesKeys(t *testing.T) {
 	if p.filter.Value() != "q" {
 		t.Fatalf("filter = %q", p.filter.Value())
 	}
-	press(a, "esc", "b", "enter")
-	// esc cleared the filter; b is not bound, enter launches the first
-	// provider's picker.
+	press(a, "esc", "v")
+	// esc cleared the filter; v opens the first provider's variant picker.
 	if _, ok := a.overlay.(*pickOverlay); !ok {
 		t.Fatalf("overlay = %T, want the variant picker", a.overlay)
 	}
 }
 
-// A digit on the home page launches that row directly.
-func TestDigitLaunches(t *testing.T) {
-	cfg := testConfig()
-	cfg.Providers["gamma"] = config.Provider{Kind: config.KindClaude, BaseURL: "https://g"}
-	a := newApp(cfg)
+// Digits 1/2/3 switch tabs cleanly without accidental blind launches.
+func TestDigitSwitchesTabs(t *testing.T) {
+	a := newApp(testConfig())
+	press(a, "2")
+	if a.active != pageAccounts || a.quitting {
+		t.Fatalf("active = %d quitting=%v, want pageAccounts", a.active, a.quitting)
+	}
 	press(a, "3")
-	if a.selection.Provider != "gamma" || !a.quitting {
-		t.Fatalf("selection = %+v, want gamma", a.selection)
+	if a.active != pageUsage {
+		t.Fatalf("active = %d, want pageUsage", a.active)
+	}
+	press(a, "1")
+	if a.active != pageHome {
+		t.Fatalf("active = %d, want pageHome", a.active)
 	}
 }
 
@@ -133,7 +138,7 @@ func TestTabCyclesPages(t *testing.T) {
 	}
 }
 
-// On the home page e edits and enter still launches.
+// On the home page e edits and enter launches directly without a popup.
 func TestHomeEditsWithE(t *testing.T) {
 	a := newApp(testConfig())
 	press(a, "e")
@@ -141,17 +146,21 @@ func TestHomeEditsWithE(t *testing.T) {
 		t.Fatalf("overlay = %T, want the edit form", a.overlay)
 	}
 	press(a, "esc", "enter")
-	if o, ok := a.overlay.(*pickOverlay); !ok || o.provider != "alpha" {
-		t.Fatalf("overlay = %T, want the variant picker for alpha", a.overlay)
+	if a.selection.Provider != "alpha" || !a.quitting {
+		t.Fatalf("selection = %+v quitting=%v, want direct launch of alpha", a.selection, a.quitting)
 	}
 }
 
-// With nothing configured, a on the home page adds without a detour.
+// With nothing configured, a/n on the home page opens the 3-way intent picker.
 func TestHomeAddWhenEmpty(t *testing.T) {
 	a := newApp(config.Default())
 	press(a, "a")
+	if _, ok := a.overlay.(*newIntentOverlay); !ok {
+		t.Fatalf("overlay = %T, want the new-target intent picker", a.overlay)
+	}
+	press(a, "1")
 	if _, ok := a.overlay.(*formOverlay); !ok {
-		t.Fatalf("overlay = %T, want the add form", a.overlay)
+		t.Fatalf("overlay = %T, want the add form after choosing 1", a.overlay)
 	}
 }
 
@@ -183,17 +192,49 @@ func TestDefaultVariantSkipsPicker(t *testing.T) {
 	}
 }
 
-// With nothing configured, the launcher opens on the add form.
+// With nothing configured, the launcher opens on the welcome discovery overlay.
 func TestOnboardingOpensAddForm(t *testing.T) {
 	a := newApp(config.Default())
 	a.Init()
-	if _, ok := a.overlay.(*formOverlay); !ok {
-		t.Fatalf("overlay = %T, want the add form", a.overlay)
+	if _, ok := a.overlay.(*welcomeOverlay); !ok {
+		t.Fatalf("overlay = %T, want the welcome discovery overlay", a.overlay)
 	}
 	b := newApp(testConfig())
 	b.Init()
 	if b.overlay != nil {
 		t.Fatalf("overlay = %T with providers configured", b.overlay)
+	}
+}
+
+func TestPoolVisualEditorAndActionMenu(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv(config.DirEnv, t.TempDir())
+	cfg := config.Default()
+	cfg.Providers["a"] = config.Provider{Kind: config.KindClaude, BaseURL: "https://a", APIKey: "k1"}
+	cfg.Providers["b"] = config.Provider{Kind: config.KindClaude, BaseURL: "https://b", APIKey: "k2"}
+	cfg.Providers["work"] = config.Provider{Kind: config.KindClaude, Members: []string{"a"}, Strategy: config.StrategySmart}
+	a := newApp(cfg)
+
+	// Pool appears first in natural ordering; `e` opens visual pool editor.
+	press(a, "e")
+	pe, ok := a.overlay.(*poolEditorOverlay)
+	if !ok {
+		t.Fatalf("overlay = %T, want poolEditorOverlay", a.overlay)
+	}
+	// Add Tier 2 and select member b into it, then save with ctrl+s.
+	press(a, "t", "down", " ")
+	a.Update(tea.KeyMsg{Type: tea.KeyCtrlS})
+	if a.overlay != nil {
+		t.Fatalf("ctrl+s left pool editor open: %v", pe.previewLine())
+	}
+	if len(a.cfg.Providers["work"].Tiers) != 2 {
+		t.Fatalf("saved tiers = %+v, want 2 tiers", a.cfg.Providers["work"].Tiers)
+	}
+
+	// `x` opens the action menu.
+	press(a, "x")
+	if _, ok := a.overlay.(*actionMenuOverlay); !ok {
+		t.Fatalf("overlay = %T, want actionMenuOverlay", a.overlay)
 	}
 }
 

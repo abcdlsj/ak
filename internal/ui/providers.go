@@ -7,7 +7,9 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
+	"github.com/abcdlsj/ak/internal/bind"
 	"github.com/abcdlsj/ak/internal/config"
 	"github.com/abcdlsj/ak/internal/core"
 	"github.com/abcdlsj/ak/internal/out"
@@ -20,11 +22,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// providersPage is the home page: the providers, a number per row to launch
-// one, the selected one in detail beside them when there is room, and the
-// actions that change them.
+// providersPage is the home page: an engine-filtered launcher with live quota
+// visibility, direct Enter launch, a routing-decision inspector beside it, and
+// a focused 6-key footer plus the `x` action menu.
 type providersPage struct {
 	cursor    int
+	engineIdx int // 0 = All, 1..len(config.Kinds) = specific engine
 	filter    textinput.Model
 	filtering bool
 }
@@ -40,13 +43,20 @@ func (p *providersPage) title() string { return "Launch" }
 
 func (p *providersPage) capturing() bool { return p.filtering }
 
-func (p *providersPage) consumesEsc() bool { return p.filter.Value() != "" }
+func (p *providersPage) consumesEsc() bool { return p.filter.Value() != "" || p.engineIdx != 0 }
 
 func (p *providersPage) help() []string {
 	if p.filtering {
 		return []string{"enter keep filter", "esc clear"}
 	}
-	return []string{"enter/1-9 launch", "e edit", "a add", "d delete", "c check", "l login", "r refresh", "* default", "/ filter"}
+	return []string{"enter launch", "v variant", "b bind", "e edit", "n new", "/ filter", "x actions"}
+}
+
+func (p *providersPage) activeEngine() config.Kind {
+	if p.engineIdx <= 0 || p.engineIdx > len(config.Kinds) {
+		return ""
+	}
+	return config.Kinds[p.engineIdx-1]
 }
 
 // focus puts the cursor on the named provider.
@@ -58,18 +68,27 @@ func (p *providersPage) focus(cfg *config.Config, name string) {
 	}
 }
 
-// visible returns the provider names matching the filter.
+// visible returns the provider names matching the engine pill and text filter,
+// ordered naturally: pools first, then direct providers (alphabetical inside).
 func (p *providersPage) visible(cfg *config.Config) []string {
 	q := strings.ToLower(strings.TrimSpace(p.filter.Value()))
-	var out []string
+	eng := p.activeEngine()
+	var pools, direct []string
 	for _, n := range cfg.Names() {
 		pr := cfg.Providers[n]
+		if eng != "" && pr.Kind != eng {
+			continue
+		}
 		hay := strings.ToLower(strings.Join([]string{n, pr.Display, pr.Model, pr.Account, pr.BaseURL, string(pr.Kind)}, " "))
 		if q == "" || strings.Contains(hay, q) {
-			out = append(out, n)
+			if pr.IsPool() {
+				pools = append(pools, n)
+			} else {
+				direct = append(direct, n)
+			}
 		}
 	}
-	return out
+	return append(pools, direct...)
 }
 
 func (p *providersPage) selected(cfg *config.Config) (string, bool) {
@@ -109,6 +128,14 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 	case "down", "j":
 		p.cursor++
 		p.selected(a.cfg)
+	case "left", "h":
+		n := len(config.Kinds) + 1
+		p.engineIdx = (p.engineIdx + n - 1) % n
+		p.cursor = 0
+	case "right":
+		n := len(config.Kinds) + 1
+		p.engineIdx = (p.engineIdx + 1) % n
+		p.cursor = 0
 	case "home", "g":
 		p.cursor = 0
 	case "end", "G":
@@ -117,20 +144,21 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 		p.filtering = true
 		return p.filter.Focus()
 	case "esc":
-		p.filter.SetValue("")
+		if p.filter.Value() != "" {
+			p.filter.SetValue("")
+		} else if p.engineIdx != 0 {
+			p.engineIdx = 0
+		}
 	}
 	switch key.String() {
-	case "a":
-		return a.open(newFormOverlay(NewDraft("")))
+	case "a", "n":
+		return a.open(newCreateIntentOverlay(p.activeEngine()))
+	case "p":
+		return a.open(newPoolEditorOverlay(a.cfg, "", p.activeEngine()))
 	case "s":
 		return a.sync()
 	case "r":
-		cmds := []tea.Cmd{a.loadStatuses(), a.loadUsage(), a.notify("refreshed", false)}
-		if has {
-			if qcmd := a.quotas.readOne(a.cfg, name); qcmd != nil {
-				cmds = append(cmds, qcmd)
-			}
-		}
+		cmds := []tea.Cmd{a.loadStatuses(), a.loadUsage(), a.quotas.read(a.cfg), a.notify("refreshing…", false)}
 		return tea.Batch(cmds...)
 	}
 	if !has {
@@ -138,6 +166,16 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 	}
 
 	switch key.String() {
+	case "x":
+		return a.open(newActionMenuOverlay(a, name))
+	case "b":
+		return p.toggleBind(a, name)
+	case "v":
+		variants := variantNames(a.cfg, name)
+		if len(variants) == 0 {
+			return a.launch(Selection{Provider: name})
+		}
+		return a.open(newPickOverlay(name, variants))
 	case "c":
 		return a.checkProvider(name)
 	case "l":
@@ -152,6 +190,9 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 			return a.notify("edit the provider (e) to change its API key", false)
 		}
 	case "e":
+		if a.cfg.Providers[name].IsPool() {
+			return a.open(newPoolEditorOverlay(a.cfg, name, a.cfg.Providers[name].Kind))
+		}
 		return a.open(newFormOverlay(EditDraft(a.cfg, name)))
 	case "d":
 		return a.open(newConfirmOverlay(
@@ -178,34 +219,43 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 	return p.launcherKeys(a, key.String())
 }
 
-// launcherKeys handles the home page: enter launches the selected provider, a
-// digit launches the provider on that row, so a known provider is one key away.
+func (p *providersPage) toggleBind(a *app, name string) tea.Cmd {
+	if a.wd == "" {
+		return a.notify("cannot determine working directory", true)
+	}
+	store, err := bind.Default()
+	if err != nil {
+		return a.notify(err.Error(), true)
+	}
+	pr := a.cfg.Providers[name]
+	if cur := a.bound[pr.Kind]; cur == name {
+		if _, _, err := store.Unset(a.wd, string(pr.Kind)); err != nil {
+			return a.notify(err.Error(), true)
+		}
+		delete(a.bound, pr.Kind)
+		return a.notify("unbound "+pr.Kind.CommandName()+" here", false)
+	}
+	if _, err := store.Set(a.wd, string(pr.Kind), name); err != nil {
+		return a.notify(err.Error(), true)
+	}
+	a.bound[pr.Kind] = name
+	return a.notify(pr.Kind.CommandName()+" here → "+name, false)
+}
+
+// launcherKeys handles Enter: launches directly with the provider's default
+// configuration (use `v` when you want to pick a specific variant).
 func (p *providersPage) launcherKeys(a *app, key string) tea.Cmd {
 	names := p.visible(a.cfg)
-	switch {
-	case key == "enter" && len(names) > 0:
+	if key == "enter" && len(names) > 0 {
 		name, _ := p.selected(a.cfg)
-		return launchProvider(a, name)
-	case len(key) == 1 && key[0] >= '1' && key[0] <= '9':
-		if i := int(key[0] - '1'); i < len(names) {
-			p.cursor = i
-			return launchProvider(a, names[i])
-		}
+		return launchProviderDirect(a, name)
 	}
 	return nil
 }
 
-// launchProvider launches name. A default variant launches straight away;
-// otherwise it asks for a variant first when the provider has any.
-func launchProvider(a *app, name string) tea.Cmd {
-	if v := a.cfg.Providers[name].DefaultVariant; v != "" {
-		return a.launch(Selection{Provider: name, Variant: v})
-	}
-	variants := variantNames(a.cfg, name)
-	if len(variants) == 0 {
-		return a.launch(Selection{Provider: name})
-	}
-	return a.open(newPickOverlay(name, variants))
+// launchProviderDirect launches name immediately without an extra modal.
+func launchProviderDirect(a *app, name string) tea.Cmd {
+	return a.launch(Selection{Provider: name, Variant: a.cfg.Providers[name].DefaultVariant})
 }
 
 // variantNames lists the variants the launcher offers for a provider.
@@ -228,14 +278,31 @@ func variantNames(cfg *config.Config, name string) []string {
 	return out
 }
 
+func (p *providersPage) engineBar() string {
+	labels := []string{"All"}
+	for _, k := range config.Kinds {
+		labels = append(labels, k.CommandName())
+	}
+	var chips []string
+	for i, l := range labels {
+		if i == p.engineIdx {
+			chips = append(chips, chipActiveStyle.Render(l))
+		} else {
+			chips = append(chips, chipStyle.Render(l))
+		}
+	}
+	return strings.Join(chips, " ") + "  " + dimStyle.Render("←/→ filter")
+}
+
 func (p *providersPage) view(a *app, width, height int) string {
 	if len(a.cfg.Providers) == 0 {
-		return dimStyle.Render("No providers yet. Press a to add one, or run `ak import --from cc-switch`.")
+		return dimStyle.Render("No providers yet. Press n to add one, or run `ak import --from cc-switch`.")
 	}
-	var top string
+	top := p.engineBar() + "\n"
 	if p.filtering || p.filter.Value() != "" {
-		top = p.filter.View() + "\n\n"
+		top += p.filter.View() + "\n"
 	}
+	top += "\n"
 	names := p.visible(a.cfg)
 	if len(names) == 0 {
 		return top + dimStyle.Render("No provider matches the filter.")
@@ -244,7 +311,6 @@ func (p *providersPage) view(a *app, width, height int) string {
 	// The detail beside the list when there is room; below a narrow list,
 	// only what would make the launch fail.
 	if width >= 100 {
-		// The detail is as wide as its longest lines need; the list keeps the rest.
 		listW := width - min(max(width*2/5, 46), 60) - 2
 		availH := height - lipgloss.Height(top)
 		list := p.list(a, names, listW, availH)
@@ -261,21 +327,19 @@ func (p *providersPage) view(a *app, width, height int) string {
 
 func (p *providersPage) list(a *app, names []string, width, height int) string {
 	cfg := a.cfg
-	nameW, kindW, onW := len("PROVIDER"), len("ENGINE"), len("RUNS ON")
+	nameW, kindW, quotaW := len("PROVIDER"), len("ENGINE"), 14
 	for _, n := range names {
-		nameW = max(nameW, lipgloss.Width(n))
-		kindW = max(kindW, len(cfg.Providers[n].Kind))
-		onW = max(onW, lipgloss.Width(runsOn(cfg, n)))
+		displayN := n + rowBadges(a, n)
+		nameW = max(nameW, lipgloss.Width(displayN))
+		kindW = max(kindW, len(cfg.Providers[n].Kind.CommandName()))
 	}
-	// The model takes what is left; runs-on gives way first on a narrow list.
-	onW = min(onW, max(width/3, 12))
-	modelW := max(width-nameW-kindW-onW-16, 8)
+	nameW = min(nameW, max(width/2, 18))
+	modelW := max(width-nameW-kindW-quotaW-12, 8)
 
 	var b strings.Builder
-	head := rowNumber(-1) + fmt.Sprintf("    %-*s  %-*s  %-*s  %s", nameW, "PROVIDER", kindW, "ENGINE", onW, "RUNS ON", "MODEL")
+	head := fmt.Sprintf("    %-*s  %-*s  %-*s  %s", nameW, "PROVIDER", kindW, "ENGINE", quotaW, "QUOTA", "MODEL")
 	b.WriteString(headStyle.Render(head) + "\n")
 
-	// Keep the cursor in view when the list is taller than the page.
 	rows := max(height-1, 3)
 	start := 0
 	if p.cursor >= rows {
@@ -285,26 +349,23 @@ func (p *providersPage) list(a *app, names []string, width, height int) string {
 		n := names[i]
 		pr := cfg.Providers[n]
 		r := row{picked: i == p.cursor}
-		// A caret and a fill: the fill alone is invisible on terminals that
-		// ignore background colours.
 		if r.picked {
 			r.add(rowStyle, "▌ ")
 		} else {
 			r.add(rowStyle, "  ")
 		}
-		r.add(badgeStyle, rowNumber(i))
 		st, mark := statusMark(a, n)
 		r.add(st, mark)
-		r.add(rowStyle, " "+pad(n, nameW)+"  "+pad(string(pr.Kind), kindW)+"  ")
-		r.add(dimStyle, pad(truncate(runsOn(cfg, n), onW), onW)+"  ")
+		nameLabel := truncate(n+rowBadges(a, n), nameW)
+		r.add(rowStyle, " "+pad(nameLabel, nameW)+"  ")
+		r.add(dimStyle, pad(pr.Kind.CommandName(), kindW)+"  ")
+		qSt, qTxt := compactQuotaCell(a, n)
+		r.add(qSt, pad(truncate(qTxt, quotaW), quotaW)+"  ")
 		model := truncate(modelCell(a, n), modelW)
 		if model == "" {
 			r.add(dimStyle, "-")
 		} else {
 			r.add(rowStyle, model)
-		}
-		if cfg.Settings.Default == n {
-			r.add(badgeStyle, "  ★")
 		}
 		b.WriteString(r.render(width) + "\n")
 	}
@@ -312,6 +373,23 @@ func (p *providersPage) list(a *app, names []string, width, height int) string {
 		b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d more", len(names)-start-rows)))
 	}
 	return b.String()
+}
+
+func rowBadges(a *app, name string) string {
+	p := a.cfg.Providers[name]
+	var tags []string
+	if p.IsPool() {
+		tags = append(tags, "pool")
+	}
+	if a.bound[p.Kind] == name {
+		tags = append(tags, "bound")
+	} else if a.cfg.Settings.EngineDefault(p.Kind) == name {
+		tags = append(tags, "global")
+	}
+	if len(tags) == 0 {
+		return ""
+	}
+	return " [" + strings.Join(tags, "·") + "]"
 }
 
 // modelCell is what a provider answers with, in a list's width: the name a
@@ -459,8 +537,7 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 	flush := func() { block(cur.String()); cur.Reset() }
 
 	if p.IsPool() {
-		field("members", strings.Join(p.Members, ", "))
-		field("strategy", p.StrategyOrDefault())
+		field("mode", poolModeLabel(cfg, name))
 		field("mapping", mappingSummary(p))
 	} else {
 		if p.Account != "" {
@@ -517,6 +594,7 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 	block(planSummary(a, name, inner))
 	block(usageSummary(a, name))
 	if p.IsPool() {
+		block(poolDecisionTree(a, name, inner))
 		block(poolFlow(a, name, inner))
 	}
 	if st, ok := a.statuses[name]; ok && !st.OK() {
@@ -746,4 +824,114 @@ func (a *app) open(o overlay) tea.Cmd {
 
 func clamp(v, lo, hi int) int {
 	return max(lo, min(v, hi))
+}
+
+func poolModeLabel(cfg *config.Config, name string) string {
+	if cfg.IsLaunchTimePool(name) {
+		return "launch-time pick"
+	}
+	return "gateway relay"
+}
+
+func compactReset(t time.Time) string {
+	d := time.Until(t)
+	if d <= 0 {
+		return ""
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", max(int(d.Minutes()), 1))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
+}
+
+// poolDecisionTree renders each tier, its rule, each member's live quota and
+// cooldown state, and highlights which member will run next.
+func poolDecisionTree(a *app, name string, width int) string {
+	p := a.cfg.Providers[name]
+	tiers := p.EffectiveTiers()
+	if len(tiers) == 0 {
+		return ""
+	}
+	cooling := map[string]time.Duration{}
+	if ps, ok := a.poolStats[name]; ok {
+		for _, ms := range ps.Members {
+			if ms.Cooling && ms.CoolingUntil != nil {
+				if d := time.Until(*ms.CoolingUntil); d > 0 {
+					cooling[ms.Name] = d
+				}
+			}
+		}
+	}
+
+	var b strings.Builder
+	pickedNext := false
+	for ti, t := range tiers {
+		rule := t.Strategy
+		if t.Reserve != "" {
+			rule += " · ≥" + t.Reserve
+		}
+		if t.Prefer != "" && t.Strategy == config.StrategySmart {
+			rule += " · " + t.Prefer
+		}
+		b.WriteString(headStyle.Render(fmt.Sprintf("Tier %d", ti+1)) + "  " + dimStyle.Render(rule) + "\n")
+		reserve, _ := config.ParseReserve(t.Reserve)
+		for _, m := range t.Members {
+			state := "ready"
+			var note string
+			if cd, ok := cooling[m]; ok {
+				state = "cooling"
+				note = fmt.Sprintf("cool %dm", max(int(cd.Minutes()), 1))
+			} else if mp, ok := a.cfg.Providers[m]; ok {
+				if c := a.quotas.byKey[keyOf(mp, m)]; c != nil && c.read && c.q.Error == "" {
+					if spent, _ := c.q.Spent(); spent {
+						state = "spent"
+						note = "spent"
+					} else if reserve > 0 && len(c.q.Windows) > 0 {
+						minL := 100.0
+						for _, w := range c.q.Windows {
+							minL = min(minL, w.Left())
+						}
+						if minL < reserve {
+							state = "reserved"
+							note = fmt.Sprintf("skip <%.0f%%", reserve)
+						}
+					}
+				}
+			}
+			var prefix string
+			switch {
+			case state == "ready" && !pickedNext:
+				pickedNext = true
+				prefix = okStyle.Render("▶ ")
+			case state == "ready":
+				prefix = dimStyle.Render("· ")
+			case state == "reserved":
+				prefix = warnStyle.Render("⊘ ")
+			default:
+				prefix = errStyle.Render("✗ ")
+			}
+			qSt, qTxt := compactQuotaCell(a, m)
+			right := qSt.Render(qTxt)
+			if note != "" {
+				right = warnStyle.Render(note)
+			}
+			line := prefix + pad(truncate(m, max(width-18, 10)), max(width-18, 10)) + " " + right
+			b.WriteString(truncate(line, width) + "\n")
+		}
+	}
+	if len(p.Routes) > 0 {
+		b.WriteString(headStyle.Render("Routes") + "\n")
+		keys := make([]string, 0, len(p.Routes))
+		for k := range p.Routes {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			b.WriteString(dimStyle.Render("  "+k+" → ") + p.Routes[k] + "\n")
+		}
+	}
+	return b.String()
 }

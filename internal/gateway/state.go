@@ -184,10 +184,10 @@ func (u tokenUse) now(t time.Time) float64 {
 	return u.n * math.Exp2(-t.Sub(u.at).Seconds()/halfLife.Seconds())
 }
 
-	// route is one way to answer a pool's request: a concrete provider, and the
-	// model to ask it for (empty passes the request's model through). A member may
-	// be an account, which is resolved into the provider the pool's engine gives
-	// it, so a pool over accounts needs no provider of its own for each.
+// route is one way to answer a pool's request: a concrete provider, and the
+// model to ask it for (empty passes the request's model through). A member may
+// be an account, which is resolved into the provider the pool's engine gives
+// it, so a pool over accounts needs no provider of its own for each.
 type route struct {
 	member   string
 	model    string
