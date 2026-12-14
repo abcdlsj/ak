@@ -161,13 +161,18 @@ func applyProviderFlags(cmd *cobra.Command, p *config.Provider, onlyChanged bool
 // addPoolFlags adds the flags that turn a provider into a routing pool.
 func addPoolFlags(cmd *cobra.Command) {
 	cmd.Flags().StringArray("member", nil, "pool member provider name, or another pool (repeatable)")
-	cmd.Flags().String("strategy", "", "pool strategy: order, rotate, least-used or smart (soonest quota reset first)")
+	cmd.Flags().StringArray("tier", nil, "priority tier: m1,m2[:strategy[:reserve[:prefer]]] (repeatable)")
+	cmd.Flags().String("strategy", "", "pool strategy: order, rotate, least-used or smart")
+	cmd.Flags().String("reserve", "", "minimum remaining quota threshold to stay eligible (e.g. 10%)")
+	cmd.Flags().String("prefer", "", "smart strategy preference: soonest-reset (default) or most-left")
+	cmd.Flags().StringArray("route", nil, "per-model/tier route inside a pool: keyword=target (repeatable)")
 	cmd.Flags().StringArray("map", nil, "pool model mapping member=model (repeatable)")
 	_ = cmd.RegisterFlagCompletionFunc("member", func(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		used, _ := cmd.Flags().GetStringArray("member")
 		return providerNames(used, toComplete), cobra.ShellCompDirectiveNoFileComp
 	})
 	_ = cmd.RegisterFlagCompletionFunc("strategy", cobra.FixedCompletions([]string{"order", "rotate", "least-used", "smart"}, cobra.ShellCompDirectiveNoFileComp))
+	_ = cmd.RegisterFlagCompletionFunc("prefer", cobra.FixedCompletions([]string{"soonest-reset", "most-left"}, cobra.ShellCompDirectiveNoFileComp))
 }
 
 // addWriteFlags adds the flags `ak add` and `ak edit` share but that are not
@@ -208,12 +213,58 @@ func applyPoolFlags(cmd *cobra.Command, p *config.Provider, onlyChanged bool) (c
 		v, _ := cmd.Flags().GetStringArray("member")
 		p.Members = parseMemberList(v)
 		if cmd.Flags().Changed("member") {
+			p.Tiers = nil
+			changed++
+		}
+	}
+	if cmd.Flags().Changed("tier") || !onlyChanged {
+		v, _ := cmd.Flags().GetStringArray("tier")
+		if len(v) > 0 {
+			var tiers []config.Tier
+			for _, spec := range v {
+				t, perr := parseTierSpec(spec, "", "", "")
+				if perr != nil {
+					return changed, perr
+				}
+				tiers = append(tiers, t)
+			}
+			p.Tiers = tiers
+			p.Members = nil
+		} else if cmd.Flags().Changed("tier") {
+			p.Tiers = nil
+		}
+		if cmd.Flags().Changed("tier") {
 			changed++
 		}
 	}
 	if cmd.Flags().Changed("strategy") || !onlyChanged {
 		p.Strategy, _ = cmd.Flags().GetString("strategy")
 		if cmd.Flags().Changed("strategy") {
+			changed++
+		}
+	}
+	if cmd.Flags().Changed("reserve") || !onlyChanged {
+		p.Reserve, _ = cmd.Flags().GetString("reserve")
+		if cmd.Flags().Changed("reserve") {
+			changed++
+		}
+	}
+	if cmd.Flags().Changed("prefer") || !onlyChanged {
+		p.Prefer, _ = cmd.Flags().GetString("prefer")
+		if cmd.Flags().Changed("prefer") {
+			changed++
+		}
+	}
+	if cmd.Flags().Changed("route") || !onlyChanged {
+		v, _ := cmd.Flags().GetStringArray("route")
+		if len(v) > 0 || cmd.Flags().Changed("route") {
+			rm, perr := parseMemberModels(v)
+			if perr != nil {
+				return changed, perr
+			}
+			p.Routes = rm
+		}
+		if cmd.Flags().Changed("route") {
 			changed++
 		}
 	}

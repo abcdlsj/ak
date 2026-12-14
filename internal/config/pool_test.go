@@ -180,3 +180,42 @@ func TestValidateEnvNames(t *testing.T) {
 		t.Errorf("valid env names rejected: %v", err)
 	}
 }
+
+func TestPoolTiersAndRoutes(t *testing.T) {
+	cfg := Default()
+	cfg.Providers["sub-a"] = Provider{Kind: KindClaude, BaseURL: "https://a.example", APIKey: "k1"}
+	cfg.Providers["sub-b"] = Provider{Kind: KindClaude, BaseURL: "https://b.example", APIKey: "k2"}
+	cfg.Providers["relay"] = Provider{Kind: KindClaude, BaseURL: "https://r.example", APIKey: "k3"}
+	cfg.Providers["cheap"] = Provider{Kind: KindClaude, BaseURL: "https://c.example", APIKey: "k4"}
+	cfg.Providers["work"] = Provider{
+		Kind: KindClaude,
+		Tiers: []Tier{
+			{Members: []string{"sub-a", "sub-b"}, Strategy: StrategySmart, Reserve: "10%", Prefer: PreferMostLeft},
+			{Members: []string{"relay"}, Strategy: StrategyOrder},
+		},
+		Routes: map[string]string{"haiku": "cheap"},
+	}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("valid tiered pool rejected: %v", err)
+	}
+	p := cfg.Providers["work"]
+	if !p.IsPool() {
+		t.Fatal("tiered provider should be a pool")
+	}
+	if got := strings.Join(p.AllMembers(), ","); got != "sub-a,sub-b,relay" {
+		t.Fatalf("AllMembers = %q", got)
+	}
+	if target, ok := p.MatchRoute("claude-haiku-4-5-20251001"); !ok || target != "cheap" {
+		t.Fatalf("MatchRoute(haiku) = %q, %v", target, ok)
+	}
+	if _, ok := p.MatchRoute("claude-sonnet-4-6"); ok {
+		t.Fatal("MatchRoute(sonnet) should not match")
+	}
+	// Invalid reserve rejected.
+	bad := cfg.Providers["work"]
+	bad.Tiers = []Tier{{Members: []string{"sub-a"}, Reserve: "120%"}}
+	cfg.Providers["work"] = bad
+	if err := Validate(cfg); err == nil {
+		t.Fatal("reserve 120% should be rejected")
+	}
+}

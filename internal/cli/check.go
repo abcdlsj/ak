@@ -77,7 +77,7 @@ func checkRows(cfg *config.Config, args []string) ([]string, error) {
 		if !ok {
 			return nil, fmt.Errorf("provider %q does not exist", n)
 		}
-		for _, m := range p.Members {
+		for _, m := range p.AllMembers() {
 			if _, ok := cfg.Providers[m]; !ok {
 				return nil, fmt.Errorf("pool %q names missing member %q", n, m)
 			}

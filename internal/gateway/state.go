@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand/v2"
 	"os"
@@ -183,19 +184,21 @@ func (u tokenUse) now(t time.Time) float64 {
 	return u.n * math.Exp2(-t.Sub(u.at).Seconds()/halfLife.Seconds())
 }
 
-// route is one way to answer a pool's request: a concrete provider, and the
-// model to ask it for (empty passes the request's model through). A member may
-// be an account, which is resolved into the provider the pool's engine gives
-// it, so a pool over accounts needs no provider of its own for each.
+	// route is one way to answer a pool's request: a concrete provider, and the
+	// model to ask it for (empty passes the request's model through). A member may
+	// be an account, which is resolved into the provider the pool's engine gives
+	// it, so a pool over accounts needs no provider of its own for each.
 type route struct {
-	member string
-	model  string
-	p      config.Provider
+	member   string
+	model    string
+	p        config.Provider
+	reserved bool // true when member is healthy but below reserve or spent
 }
 
-// candidates orders the concrete providers a pool's request may go to: healthy
-// ones by the strategy at each level of nesting first — the conversation's own
-// answerer ahead of them — then cooling ones by when they come back.
+// candidates orders the concrete providers a pool's request may go to: ready
+// ones (healthy and above reserve) by tier and strategy first — the
+// conversation's own answerer ahead of them if still ready — then reserved/spent
+// ones, then cooling ones by when they come back.
 //
 // Health, usage and affinity are kept per (pool, concrete provider), for the
 // pool the request came to, however deep the provider sits in it.
@@ -204,40 +207,46 @@ func (s *state) candidates(cfg *config.Config, pool string, p config.Provider, c
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	var healthy, cooling []route
+	var ready, reserved, cooling []route
 	seen := map[string]bool{}
 	for _, rt := range s.order(cfg, pool, pool, p, "", now, 0) {
 		if seen[rt.member] {
 			continue // reached through two sub-pools: the first place counts
 		}
 		seen[rt.member] = true
-		if s.coolingUntil(pool, rt.member, now).IsZero() {
-			healthy = append(healthy, rt)
-		} else {
+		if !s.coolingUntil(pool, rt.member, now).IsZero() {
 			cooling = append(cooling, rt)
+		} else if rt.reserved {
+			reserved = append(reserved, rt)
+		} else {
+			ready = append(ready, rt)
 		}
 	}
 	sort.SliceStable(cooling, func(i, j int) bool {
 		return s.coolingUntil(pool, cooling[i].member, now).Before(s.coolingUntil(pool, cooling[j].member, now))
 	})
 
-	// Affinity: a conversation stays with the member that answered it, so what
-	// the vendor cached of it is read again rather than paid for afresh.
+	// Affinity: a conversation stays with the member that answered it as long as
+	// it is still ready (not cooling and not below reserve).
 	if conv != "" {
 		if m, ok := s.stickOf(pool, conv, now); ok {
-			for i, h := range healthy {
+			for i, h := range ready {
 				if h.member == m {
-					ordered := make([]route, 0, len(healthy))
+					ordered := make([]route, 0, len(ready))
 					ordered = append(ordered, h)
-					ordered = append(ordered, healthy[:i]...)
-					ordered = append(ordered, healthy[i+1:]...)
-					healthy = ordered
+					ordered = append(ordered, ready[:i]...)
+					ordered = append(ordered, ready[i+1:]...)
+					ready = ordered
 					break
 				}
 			}
 		}
 	}
-	return append(healthy, cooling...)
+	out := make([]route, 0, len(ready)+len(reserved)+len(cooling))
+	out = append(out, ready...)
+	out = append(out, reserved...)
+	out = append(out, cooling...)
+	return out
 }
 
 // coolingUntil is when a pool's member comes back, or zero when it is not
@@ -250,83 +259,117 @@ func (s *state) coolingUntil(pool, member string, now time.Time) time.Time {
 }
 
 // order lists the concrete providers under p, reached as name inside the
-// request's pool top, by p's strategy; a member that is a pool is expanded by
-// its own. A mapping deeper down overrides one above it. The caller holds the
-// lock.
+// request's pool top, evaluating p's tiers in priority order. Each tier's ready
+// members precede later tiers' ready members; below-reserve/spent members fall
+// behind all tiers' ready members; cooling members come last. The caller holds
+// the lock.
 func (s *state) order(cfg *config.Config, top, name string, p config.Provider, model string, now time.Time, depth int) []route {
 	type entry struct {
-		routes  []route
-		healthy bool
-		back    time.Time // soonest a cooling entry comes back
-		used    float64
-		rank    smartRank
+		routes   []route
+		healthy  bool
+		reserved bool
+		back     time.Time // soonest a cooling entry comes back
+		used     float64
+		rank     smartRank
 	}
-	var healthy, cooling []entry
-	for _, m := range p.Members {
-		mp, ok := cfg.Providers[m]
-		if !ok {
-			if mp, ok = cfg.OnAccount(m, p.Kind); !ok {
+	tiers := p.EffectiveTiers()
+	var allReady, allReserved, allCooling []route
+	for ti, tier := range tiers {
+		reserve, _ := config.ParseReserve(tier.Reserve)
+		var ready, reserved, cooling []entry
+		for _, m := range tier.Members {
+			mp, ok := cfg.Providers[m]
+			if !ok {
+				if mp, ok = cfg.OnAccount(m, p.Kind); !ok {
+					continue
+				}
+			}
+			mm := model
+			if v := p.MemberModels[m]; v != "" {
+				mm = v
+			}
+			var rs []route
+			if mp.IsPool() {
+				if depth >= config.MaxPoolDepth {
+					continue
+				}
+				rs = s.order(cfg, top, m, mp, mm, now, depth+1)
+			} else {
+				rs = []route{{member: m, model: mm, p: mp}}
+			}
+			if len(rs) == 0 {
 				continue
 			}
-		}
-		mm := model
-		if v := p.MemberModels[m]; v != "" {
-			mm = v
-		}
-		var rs []route
-		if mp.IsPool() {
-			if depth >= config.MaxPoolDepth {
-				continue
+			e := entry{routes: rs, rank: smartRank{class: rankUnknown, prefer: tier.Prefer}}
+			anyReady := false
+			for i, rt := range rs {
+				until := s.coolingUntil(top, rt.member, now)
+				if until.IsZero() {
+					e.healthy = true
+				} else if e.back.IsZero() || until.Before(e.back) {
+					e.back = until
+				}
+				e.used += s.used[key(top, rt.member)].now(now)
+				al := s.quota[rt.member]
+				isRes := rt.reserved || al.spent || al.belowReserve(reserve)
+				if until.IsZero() && !isRes {
+					anyReady = true
+				}
+				if r := al.rank(tier.Prefer); i == 0 || r.before(e.rank) {
+					e.rank = r
+				}
 			}
-			rs = s.order(cfg, top, m, mp, mm, now, depth+1)
-		} else {
-			rs = []route{{member: m, model: mm, p: mp}}
-		}
-		if len(rs) == 0 {
-			continue
-		}
-		e := entry{routes: rs, rank: smartRank{class: rankUnknown}}
-		for i, rt := range rs {
-			until := s.coolingUntil(top, rt.member, now)
-			if until.IsZero() {
-				e.healthy = true
-			} else if e.back.IsZero() || until.Before(e.back) {
-				e.back = until
-			}
-			e.used += s.used[key(top, rt.member)].now(now)
-			if r := s.quota[rt.member].rank(); i == 0 || r.before(e.rank) {
-				e.rank = r
+			if !e.healthy {
+				cooling = append(cooling, e)
+			} else if !anyReady {
+				e.reserved = true
+				for i := range e.routes {
+					e.routes[i].reserved = true
+				}
+				reserved = append(reserved, e)
+			} else {
+				ready = append(ready, e)
 			}
 		}
-		if e.healthy {
-			healthy = append(healthy, e)
-		} else {
-			cooling = append(cooling, e)
-		}
-	}
-	sort.SliceStable(cooling, func(i, j int) bool { return cooling[i].back.Before(cooling[j].back) })
+		sort.SliceStable(cooling, func(i, j int) bool { return cooling[i].back.Before(cooling[j].back) })
 
-	switch p.StrategyOrDefault() {
-	case config.StrategyRotate:
-		if n := len(healthy); n > 1 {
-			tk := top
-			if name != top {
-				tk = key(top, name)
+		switch tier.Strategy {
+		case config.StrategyRotate:
+			if n := len(ready); n > 1 {
+				tk := top
+				if name != top {
+					tk = key(top, name)
+				}
+				if len(tiers) > 1 {
+					tk = fmt.Sprintf("%s\x00t%d", tk, ti)
+				}
+				k := s.turns[tk] % n
+				s.turns[tk]++
+				ready = append(append([]entry{}, ready[k:]...), ready[:k]...)
 			}
-			k := s.turns[tk] % n
-			s.turns[tk]++
-			healthy = append(append([]entry{}, healthy[k:]...), healthy[:k]...)
+		case config.StrategyLeastUsed:
+			sort.SliceStable(ready, func(i, j int) bool { return ready[i].used < ready[j].used })
+		case config.StrategySmart:
+			sort.SliceStable(ready, func(i, j int) bool { return ready[i].rank.before(ready[j].rank) })
 		}
-	case config.StrategyLeastUsed:
-		sort.SliceStable(healthy, func(i, j int) bool { return healthy[i].used < healthy[j].used })
-	case config.StrategySmart:
-		sort.SliceStable(healthy, func(i, j int) bool { return healthy[i].rank.before(healthy[j].rank) })
-	}
+		if tier.Strategy == config.StrategySmart {
+			sort.SliceStable(reserved, func(i, j int) bool { return reserved[i].rank.before(reserved[j].rank) })
+		}
 
-	var out []route
-	for _, e := range append(healthy, cooling...) {
-		out = append(out, e.routes...)
+		for _, e := range ready {
+			allReady = append(allReady, e.routes...)
+		}
+		for _, e := range reserved {
+			allReserved = append(allReserved, e.routes...)
+		}
+		for _, e := range cooling {
+			allCooling = append(allCooling, e.routes...)
+		}
 	}
+	out := make([]route, 0, len(allReady)+len(allReserved)+len(allCooling))
+	out = append(out, allReady...)
+	out = append(out, allReserved...)
+	out = append(out, allCooling...)
 	return out
 }
 

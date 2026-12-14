@@ -379,17 +379,44 @@ func (s *Server) handlePool(w http.ResponseWriter, r *http.Request) {
 
 	started := time.Now()
 	conv := conversationKey(r, body)
-	routes := s.st.candidates(cfg, name, p, conv)
-	if len(routes) == 0 {
-		http.Error(w, "ak: pool "+name+" has no members", http.StatusServiceUnavailable)
-		return
-	}
 	clientProto, count, protoOK := poolRequestProtocol(tail)
 	var reqMeta struct {
 		Model string `json:"model"`
 	}
 	if protoOK {
 		_ = json.Unmarshal(body, &reqMeta)
+	}
+	routes := s.st.candidates(cfg, name, p, conv)
+	// Per-model/tier routing: if the pool defines [routes] matching the
+	// requested model (e.g. haiku -> cheap-fast), try the routed target first
+	// and keep the pool's normal candidates as fallback.
+	if target, matched := p.MatchRoute(reqMeta.Model); matched {
+		if tp, ok := cfg.Providers[target]; ok {
+			var routed []route
+			if tp.IsPool() {
+				routed = s.st.candidates(cfg, target, tp, conv)
+			} else {
+				routed = []route{{member: target, model: p.MemberModels[target], p: tp}}
+			}
+			if len(routed) > 0 {
+				seen := make(map[string]bool, len(routed))
+				merged := make([]route, 0, len(routed)+len(routes))
+				for _, rt := range routed {
+					seen[rt.member] = true
+					merged = append(merged, rt)
+				}
+				for _, rt := range routes {
+					if !seen[rt.member] {
+						merged = append(merged, rt)
+					}
+				}
+				routes = merged
+			}
+		}
+	}
+	if len(routes) == 0 {
+		http.Error(w, "ak: pool "+name+" has no members", http.StatusServiceUnavailable)
+		return
 	}
 	build := func(rt route) (leg, error) {
 		mp := rt.p

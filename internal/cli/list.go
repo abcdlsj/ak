@@ -14,6 +14,17 @@ import (
 	"github.com/spf13/cobra"
 )
 
+func poolSummaryStrategy(p config.Provider) string {
+	tiers := p.EffectiveTiers()
+	if len(tiers) == 0 {
+		return p.Strategy
+	}
+	if len(tiers) == 1 {
+		return tiers[0].Strategy
+	}
+	return fmt.Sprintf("%d tiers", len(tiers))
+}
+
 func newListCmd() *cobra.Command {
 	var (
 		asJSON  bool
@@ -106,8 +117,8 @@ func listRows(cfg *config.Config, routes core.RemoteModels) []listRow {
 			BaseURL:       p.BaseURL,
 			Model:         p.Model,
 			PiProvider:    p.PiProvider,
-			Members:       p.Members,
-			Strategy:      p.Strategy,
+			Members:       p.AllMembers(),
+			Strategy:      poolSummaryStrategy(p),
 			MemberModels:  p.MemberModels,
 			Serves:        core.ModelNames(cfg, name, routes.Models),
 			Default:       cfg.Settings.Default == name,

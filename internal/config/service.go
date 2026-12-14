@@ -241,7 +241,7 @@ func validateRoute(cfg *Config, name string) error {
 // route over them needs: it answers one protocol family.
 func sameKind(cfg *Config, p Provider) bool {
 	kind := p.Kind
-	for _, m := range p.Members {
+	for _, m := range p.AllMembers() {
 		if mp, ok := cfg.Providers[m]; ok && mp.Kind != kind {
 			return false
 		}

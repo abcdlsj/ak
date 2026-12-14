@@ -21,6 +21,7 @@ func newShowCmd() *cobra.Command {
 	var (
 		asJSON  bool
 		refresh bool
+		explain bool
 	)
 	cmd := &cobra.Command{
 		Use:               "show <name>",
@@ -50,6 +51,20 @@ them. For an account, prints its vendor, credentials and providers.`,
 
 			switch {
 			case slices.Contains(cfg.Names(), name):
+				if explain {
+					p := cfg.Providers[name]
+					if !p.IsPool() {
+						return fmt.Errorf("%q is not a pool (it is a direct %s provider)", name, p.Kind)
+					}
+					rep := explainPool(cmd.Context(), cfg, name, p)
+					if asJSON {
+						enc := json.NewEncoder(os.Stdout)
+						enc.SetIndent("", "  ")
+						return enc.Encode(rep)
+					}
+					printPoolExplain(rep)
+					return nil
+				}
 				rep := buildShowProvider(cfg, name, routes)
 				if asJSON {
 					return writeShowJSON(rep)
@@ -81,6 +96,7 @@ them. For an account, prints its vendor, credentials and providers.`,
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	cmd.Flags().BoolVar(&refresh, "refresh", false, "Ask remote services again what their names answer with")
+	cmd.Flags().BoolVar(&explain, "explain", false, "For a pool, query live quotas/cooldowns and explain which member runs next")
 	return cmd
 }
 

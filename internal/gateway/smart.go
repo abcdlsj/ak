@@ -14,10 +14,12 @@ var quotaEvery = 5 * time.Minute
 
 // allowance is what the last quota reading said of a provider.
 type allowance struct {
-	known bool
-	spent bool
-	back  *time.Time // when a spent provider has allowance again
-	next  *time.Time // the soonest reset among windows with allowance left
+	known   bool
+	spent   bool
+	hasLeft bool
+	minLeft float64    // minimum remaining share across windows (0..100)
+	back    *time.Time // when a spent provider has allowance again
+	next    *time.Time // the soonest reset among windows with allowance left
 }
 
 func allowanceOf(q quota.Quota) allowance {
@@ -25,59 +27,115 @@ func allowanceOf(q quota.Quota) allowance {
 		return allowance{}
 	}
 	spent, back := q.Spent()
-	return allowance{known: true, spent: spent, back: back, next: q.NextReset()}
+	al := allowance{known: true, spent: spent, back: back, next: q.NextReset()}
+	if len(q.Windows) > 0 {
+		minLeft := 100.0
+		for _, w := range q.Windows {
+			if left := w.Left(); left < minLeft {
+				minLeft = left
+			}
+		}
+		al.hasLeft = true
+		al.minLeft = minLeft
+	} else if q.Limit != nil && *q.Limit > 0 && q.Used != nil {
+		left := (*q.Limit - *q.Used) / *q.Limit * 100
+		if left < 0 {
+			left = 0
+		}
+		al.hasLeft = true
+		al.minLeft = left
+	}
+	return al
+}
+
+// belowReserve reports whether the member has a known remaining share below reserve%.
+func (a allowance) belowReserve(reserve float64) bool {
+	if reserve <= 0 || !a.known || !a.hasLeft {
+		return false
+	}
+	return a.minLeft < reserve
 }
 
 // Classes of smart ranking, best first.
 const (
-	rankResets  = iota // allowance left, and a window that resets: use it before it does
+	rankResets  = iota // allowance left, and a window that resets (or most-left with known left)
 	rankUnknown        // allowance left with no reset (a balance), or not read yet
 	rankSpent          // nothing left until back
 )
 
-// smartRank orders members for the smart strategy: allowance that resets
-// soonest first, so the least of it is lost at the reset; then members with
-// no reset to race; then spent ones by when they come back.
+// smartRank orders members for the smart strategy.
+// Under PreferSoonestReset (default): allowance that resets soonest first, so
+// the least of it is lost at the reset (tie-broken by higher remaining share).
+// Under PreferMostLeft: highest remaining percentage first.
 type smartRank struct {
-	class int
-	at    time.Time
+	class  int
+	prefer string
+	at     time.Time
+	left   float64
 }
 
-func (a allowance) rank() smartRank {
+func (a allowance) rank(prefer string) smartRank {
 	switch {
 	case !a.known:
-		return smartRank{class: rankUnknown}
+		return smartRank{class: rankUnknown, prefer: prefer}
 	case a.spent:
-		r := smartRank{class: rankSpent}
+		r := smartRank{class: rankSpent, prefer: prefer}
 		if a.back != nil {
 			r.at = *a.back
 		}
 		return r
+	case prefer == config.PreferMostLeft && a.hasLeft:
+		return smartRank{class: rankResets, prefer: prefer, left: a.minLeft}
 	case a.next != nil:
-		return smartRank{class: rankResets, at: *a.next}
+		return smartRank{class: rankResets, prefer: prefer, at: *a.next, left: a.minLeft}
+	case a.hasLeft && prefer == config.PreferMostLeft:
+		return smartRank{class: rankResets, prefer: prefer, left: a.minLeft}
 	}
-	return smartRank{class: rankUnknown}
+	return smartRank{class: rankUnknown, prefer: prefer, left: a.minLeft}
 }
 
-// before reports whether r ranks ahead of o. Within a class an earlier time
-// goes first, and a known time ahead of an unknown one.
+// before reports whether r ranks ahead of o.
 func (r smartRank) before(o smartRank) bool {
 	if r.class != o.class {
 		return r.class < o.class
 	}
-	if r.at.IsZero() || o.at.IsZero() {
-		return !r.at.IsZero() && o.at.IsZero()
+	if r.class == rankResets && r.prefer == config.PreferMostLeft {
+		if r.left != o.left {
+			return r.left > o.left
+		}
 	}
-	return r.at.Before(o.at)
+	if r.at.IsZero() || o.at.IsZero() {
+		if !r.at.IsZero() != !o.at.IsZero() {
+			return !r.at.IsZero() && o.at.IsZero()
+		}
+		return r.left > o.left
+	}
+	if !r.at.Equal(o.at) {
+		return r.at.Before(o.at)
+	}
+	return r.left > o.left
 }
 
-// smartLeaves is every concrete provider under a smart pool, at any depth.
+// poolNeedsQuota reports whether any tier in pool p uses StrategySmart or a Reserve threshold.
+func poolNeedsQuota(p config.Provider) bool {
+	for _, t := range p.EffectiveTiers() {
+		if t.Strategy == config.StrategySmart {
+			return true
+		}
+		if r, err := config.ParseReserve(t.Reserve); err == nil && r > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// smartLeaves is every concrete provider under a pool that reads quota (smart or reserve), at any depth.
 func smartLeaves(cfg *config.Config) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, name := range cfg.Names() {
 		p := cfg.Providers[name]
-		if !p.IsPool() || p.StrategyOrDefault() != config.StrategySmart {
+		if !p.IsPool() || !poolNeedsQuota(p) {
 			continue
 		}
 		for _, l := range cfg.Leaves(name) {

@@ -111,12 +111,19 @@ func execProviderWith(cfg *config.Config, name, variant string, args []string, s
 		return err
 	}
 	launchCfg, launchName, launchP := cfg, name, p
-	if p.Kind == config.KindAntigravity && p.IsPool() {
-		chosenName, chosenP, err := pickAntigravityMember(
+	if cfg.IsLaunchTimePool(name) {
+		chosenName, chosenP, reason, err := pickLaunchPoolMember(
 			context.Background(), cfg, name, p, defaultAgyRotatePath(), nil,
 		)
 		if err != nil {
 			return err
+		}
+		if os.Getenv("AK_QUIET") == "" {
+			if reason != "" {
+				fmt.Fprintf(os.Stderr, "ak: %s → %s (%s)\n", name, chosenName, reason)
+			} else {
+				fmt.Fprintf(os.Stderr, "ak: %s → %s\n", name, chosenName)
+			}
 		}
 		cp := *cfg
 		cp.Providers = maps.Clone(cfg.Providers)

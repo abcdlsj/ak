@@ -66,11 +66,20 @@ func TestParseKindAndHomeDirHelpers(t *testing.T) {
 	if p.HomeDir() != "/tmp/pi-work" || p.PiDir != "/tmp/pi-work" || !p.UsesEngineLogin() {
 		t.Fatalf("pi native provider = %+v", p)
 	}
-	// Native OAuth providers cannot join a pool.
+	// Pure native OAuth pools are accepted as launch-time pools.
 	cfg := Default()
 	cfg.Providers["native_codex"] = Provider{Kind: KindCodex, CodexHome: "/tmp/cx"}
+	cfg.Providers["api_codex"] = Provider{Kind: KindCodex, BaseURL: "https://api.example"}
 	cfg.Providers["pool"] = Provider{Kind: KindCodex, Members: []string{"native_codex"}}
+	if err := Validate(cfg); err != nil {
+		t.Fatalf("pure native codex pool was rejected: %v", err)
+	}
+	if !cfg.IsLaunchTimePool("pool") {
+		t.Fatal("pure native codex pool should be launch-time pool")
+	}
+	// Mixing native OAuth with API-endpoint members in one pool is rejected.
+	cfg.Providers["mixed"] = Provider{Kind: KindCodex, Members: []string{"native_codex", "api_codex"}}
 	if err := Validate(cfg); err == nil {
-		t.Fatal("pool with native codex member was accepted")
+		t.Fatal("mixed native and endpoint codex pool was accepted")
 	}
 }

@@ -102,7 +102,11 @@ func (c *Config) expandMembers() {
 		if !pool.IsPool() {
 			continue
 		}
-		for _, member := range pool.Members {
+		refs := pool.AllMembers()
+		for _, target := range pool.Routes {
+			refs = append(refs, target)
+		}
+		for _, member := range refs {
 			if _, ok := c.Providers[member]; ok {
 				continue
 			}

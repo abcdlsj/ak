@@ -110,7 +110,7 @@ func describeProvider(cfg *config.Config, name string) string {
 	}
 	parts = append(parts, string(p.Kind))
 	if p.IsPool() {
-		parts = append(parts, endpoint(listRow{Members: p.Members, Strategy: p.Strategy}))
+		parts = append(parts, endpoint(listRow{Members: p.AllMembers(), Strategy: p.StrategyOrDefault()}))
 	} else if p.Model != "" {
 		parts = append(parts, p.Model)
 	}

@@ -53,7 +53,7 @@ func ProviderLegs(cfg *config.Config, name string, route func(model string) []st
 			return
 		}
 		path[name] = true
-		for _, member := range p.Members {
+		for _, member := range p.AllMembers() {
 			walk(member, p.MemberModels[member], cmp.Or(p.Model, inherited), depth+1, path)
 		}
 		delete(path, name)

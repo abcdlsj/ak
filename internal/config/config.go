@@ -46,7 +46,42 @@ const (
 	// StrategySmart prefers, among members with allowance left, the one whose
 	// plan window resets soonest, so the least of it goes unused.
 	StrategySmart = "smart"
+
+	// PreferSoonestReset burns the soonest-resetting quota window first (default for smart).
+	PreferSoonestReset = "soonest-reset"
+	// PreferMostLeft prefers the member with the highest remaining quota share.
+	PreferMostLeft = "most-left"
 )
+
+// Tier is one priority group of members inside a pool. Tiers are evaluated in
+// order: healthy members above reserve in Tier 1 are tried before Tier 2.
+type Tier struct {
+	Members  []string `toml:"members"`
+	Strategy string   `toml:"strategy,omitempty"`
+	// Reserve is a minimum remaining quota threshold (e.g. "10%"). Members with
+	// any window below this percentage are skipped while other tiers have ready members.
+	Reserve string `toml:"reserve,omitempty"`
+	// Prefer controls StrategySmart ordering: "soonest-reset" (default) or "most-left".
+	Prefer string `toml:"prefer,omitempty"`
+}
+
+// ParseReserve parses a percentage threshold like "10%" or "10" into 0..99.
+// Empty string returns 0 (disabled).
+func ParseReserve(s string) (float64, error) {
+	s = strings.TrimSpace(s)
+	if s == "" || s == "off" || s == "0" || s == "0%" {
+		return 0, nil
+	}
+	s = strings.TrimSuffix(s, "%")
+	var v float64
+	if _, err := fmt.Sscanf(s, "%f", &v); err != nil {
+		return 0, fmt.Errorf("invalid reserve %q; use a percentage like \"10%%\"", s)
+	}
+	if v < 0 || v >= 100 {
+		return 0, fmt.Errorf("reserve %q must be between 0%% and 99%%", s)
+	}
+	return v, nil
+}
 
 // Kind distinguishes the engine behind a provider.
 type Kind string
@@ -306,6 +341,18 @@ type Provider struct {
 	// smart. A member may itself be a pool, which picks among its own.
 	// Empty means order.
 	Strategy string `toml:"strategy,omitempty"`
+	// Reserve is a minimum remaining quota threshold (e.g. "10%") for single-tier
+	// pools using Members. Multi-tier pools set Reserve on each Tier.
+	Reserve string `toml:"reserve,omitempty"`
+	// Prefer controls StrategySmart ordering ("soonest-reset" or "most-left")
+	// for single-tier pools using Members.
+	Prefer string `toml:"prefer,omitempty"`
+	// Tiers defines ordered priority groups inside a pool. When non-empty,
+	// Tiers takes precedence over Members/Strategy/Reserve/Prefer.
+	Tiers []Tier `toml:"tiers,omitempty"`
+	// Routes maps a model name or tier keyword (e.g. "haiku", "sonnet", "opus")
+	// to a specific provider or pool, allowing per-model routing inside one pool.
+	Routes map[string]string `toml:"routes,omitempty"`
 	// MaxConcurrency bounds how many requests the pool gateway sends to this
 	// provider at once; over it a request waits its turn. 0 means no bound.
 	MaxConcurrency int `toml:"max_concurrency,omitempty"`
@@ -354,7 +401,109 @@ type Variant struct {
 
 // IsPool reports whether the provider routes over other providers rather
 // than talking to an upstream itself.
-func (p Provider) IsPool() bool { return len(p.Members) > 0 }
+func (p Provider) IsPool() bool { return len(p.Members) > 0 || len(p.Tiers) > 0 }
+
+// EffectiveTiers returns the pool's priority tiers. A pool configured with flat
+// Members is returned as a single tier carrying its Strategy, Reserve and Prefer.
+func (p Provider) EffectiveTiers() []Tier {
+	if len(p.Tiers) > 0 {
+		out := make([]Tier, len(p.Tiers))
+		for i, t := range p.Tiers {
+			if t.Strategy == "" {
+				t.Strategy = p.StrategyOrDefault()
+			}
+			if t.Reserve == "" {
+				t.Reserve = p.Reserve
+			}
+			if t.Prefer == "" {
+				t.Prefer = p.Prefer
+			}
+			out[i] = t
+		}
+		return out
+	}
+	if len(p.Members) > 0 {
+		return []Tier{{
+			Members:  p.Members,
+			Strategy: p.StrategyOrDefault(),
+			Reserve:  p.Reserve,
+			Prefer:   p.Prefer,
+		}}
+	}
+	return nil
+}
+
+// AllMembers returns every member listed across all tiers, in tier and member
+// order, without duplicates.
+func (p Provider) AllMembers() []string {
+	tiers := p.EffectiveTiers()
+	if len(tiers) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var out []string
+	for _, t := range tiers {
+		for _, m := range t.Members {
+			if !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// MatchRoute checks whether reqModel matches one of the pool's model routes.
+// Exact case-insensitive matches win first; otherwise the longest matching
+// keyword substring (e.g. "haiku" matching "claude-haiku-4-5") wins.
+func (p Provider) MatchRoute(reqModel string) (string, bool) {
+	if len(p.Routes) == 0 || reqModel == "" {
+		return "", false
+	}
+	low := strings.ToLower(strings.TrimSpace(reqModel))
+	for k, target := range p.Routes {
+		if strings.ToLower(k) == low {
+			return target, true
+		}
+	}
+	var bestKey, bestTarget string
+	for k, target := range p.Routes {
+		kl := strings.ToLower(k)
+		if kl != "" && strings.Contains(low, kl) {
+			if len(kl) > len(bestKey) || (len(kl) == len(bestKey) && kl < bestKey) {
+				bestKey, bestTarget = kl, target
+			}
+		}
+	}
+	if bestTarget != "" {
+		return bestTarget, true
+	}
+	return "", false
+}
+
+// IsLaunchTimePool reports whether this pool picks a concrete member at launch
+// time (direct exec) rather than proxying requests through the local HTTP gateway.
+// Antigravity pools and pools whose leaves all use native engine OAuth login
+// (claude --native, codex --native, pi --native) are launch-time pools.
+func (c *Config) IsLaunchTimePool(name string) bool {
+	p, ok := c.Providers[name]
+	if !ok || !p.IsPool() {
+		return false
+	}
+	if p.Kind == KindAntigravity {
+		return true
+	}
+	leaves := c.Leaves(name)
+	if len(leaves) == 0 {
+		return false
+	}
+	for _, l := range leaves {
+		if !c.Providers[l].UsesEngineLogin() {
+			return false
+		}
+	}
+	return true
+}
 
 // HomeDir returns the isolated engine directory configured for this provider,
 // or "" when the provider shares the engine's default directory.
@@ -430,8 +579,18 @@ func (c *Config) Leaves(name string) []string {
 			return
 		}
 		path[n] = true
-		for _, m := range p.Members {
+		for _, m := range p.AllMembers() {
 			walk(m, depth+1, path)
+		}
+		if len(p.Routes) > 0 {
+			keys := make([]string, 0, len(p.Routes))
+			for k := range p.Routes {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				walk(p.Routes[k], depth+1, path)
+			}
 		}
 		delete(path, n)
 	}
@@ -479,7 +638,7 @@ func (c *Config) Refs(name string) []ModelRef {
 			out = append(out, ModelRef{Account: p.Account, Model: m})
 			return
 		}
-		for _, member := range p.Members {
+		for _, member := range p.AllMembers() {
 			walk(member, p.MemberModels[member], cmp.Or(p.Model, inherited), depth+1)
 		}
 	}

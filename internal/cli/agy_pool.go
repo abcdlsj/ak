@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,46 +35,105 @@ func pickAntigravityMember(
 	rotatePath string,
 	fetchQuota agyQuotaFn,
 ) (string, config.Provider, error) {
-	all := flattenAntigravityMembers(cfg, pool, pool.Model, 0, map[string]bool{})
-	if len(all) == 0 {
-		return "", config.Provider{}, fmt.Errorf("antigravity pool %q has no members", poolName)
+	name, p, _, err := pickLaunchPoolMember(ctx, cfg, poolName, pool, rotatePath, fetchQuota)
+	return name, p, err
+}
+
+// pickLaunchPoolMember selects one concrete signed-in provider from any
+// launch-time pool (antigravity or native-OAuth claude/codex/pi) by evaluating
+// its tiers in order with reserve, prefer, order, rotate and smart strategies.
+func pickLaunchPoolMember(
+	ctx context.Context,
+	cfg *config.Config,
+	poolName string,
+	pool config.Provider,
+	rotatePath string,
+	fetchQuota agyQuotaFn,
+) (string, config.Provider, string, error) {
+	tiers := pool.EffectiveTiers()
+	if len(tiers) == 0 {
+		return "", config.Provider{}, "", fmt.Errorf("pool %q has no members", poolName)
 	}
 
-	var signedIn []agyCandidate
-	for _, c := range all {
-		if c.provider.GeminiDir == "" {
+	var fallback *agyCandidate
+	var fallbackReason string
+
+	for ti, tier := range tiers {
+		all := flattenLaunchTierMembers(cfg, pool, tier.Members, pool.Model, 0, map[string]bool{})
+		var signedIn []agyCandidate
+		for _, c := range all {
+			if isLaunchMemberSignedIn(c.provider) {
+				signedIn = append(signedIn, c)
+			}
+		}
+		if len(signedIn) == 0 {
 			continue
 		}
-		if _, err := provider.ReadAntigravityToken(config.ExpandHome(c.provider.GeminiDir)); err == nil {
-			signedIn = append(signedIn, c)
-		}
-	}
-	if len(signedIn) == 0 {
-		return "", config.Provider{}, fmt.Errorf("antigravity pool %q has no signed-in members; sign in with `ak agy login <member>`", poolName)
-	}
 
-	var chosen agyCandidate
-	if len(signedIn) == 1 {
-		chosen = signedIn[0]
-	} else {
-		strategy := pool.Strategy
+		strategy := tier.Strategy
 		if strategy == "" {
-			strategy = config.StrategySmart
+			if pool.Kind == config.KindAntigravity {
+				strategy = config.StrategySmart
+			} else {
+				strategy = config.StrategyOrder
+			}
 		}
-		switch strategy {
-		case config.StrategyOrder:
-			chosen = signedIn[0]
-		case config.StrategyRotate:
-			idx := nextAgyRotateIndex(rotatePath, poolName)
-			chosen = signedIn[idx%len(signedIn)]
-		default: // smart / least-used
-			chosen = pickBestAntigravityByQuota(ctx, signedIn, fetchQuota)
+		reserve, _ := config.ParseReserve(tier.Reserve)
+		needsQuota := strategy == config.StrategySmart || strategy == config.StrategyLeastUsed || reserve > 0
+
+		var quotas map[string]quota.Quota
+		if needsQuota {
+			quotas = fetchLaunchQuotas(ctx, signedIn, fetchQuota)
 		}
+
+		var ready, below []agyCandidate
+		for _, c := range signedIn {
+			q, hasQ := quotas[c.name]
+			if hasQ && isQuotaExhaustedOrReserved(q, reserve) {
+				below = append(below, c)
+			} else {
+				ready = append(ready, c)
+			}
+		}
+
+		if len(ready) == 0 {
+			// Remember the best below-reserve/spent member in case later tiers are also empty.
+			if fallback == nil && len(below) > 0 {
+				chosen := selectFromLaunchBucket(below, strategy, tier.Prefer, quotas, rotatePath, poolName, ti)
+				c := chosen
+				fallback = &c
+				fallbackReason = formatLaunchReason(c.name, quotas[c.name], ti+1, strategy, true)
+			}
+			continue
+		}
+
+		chosen := selectFromLaunchBucket(ready, strategy, tier.Prefer, quotas, rotatePath, poolName, ti)
+		reason := formatLaunchReason(chosen.name, quotas[chosen.name], ti+1, strategy, false)
+		return chosen.name, inheritPoolVariants(chosen.provider, pool), reason, nil
 	}
 
-	// Inherit pool-level default variant / custom variants when the member
-	// does not define them itself.
-	p := chosen.provider
+	if fallback != nil {
+		return fallback.name, inheritPoolVariants(fallback.provider, pool), fallbackReason, nil
+	}
+	if pool.Kind == config.KindAntigravity {
+		return "", config.Provider{}, "", fmt.Errorf("antigravity pool %q has no signed-in members; sign in with `ak login <member>`", poolName)
+	}
+	return "", config.Provider{}, "", fmt.Errorf("pool %q has no signed-in members; sign in with `ak login <member>`", poolName)
+}
+
+func isLaunchMemberSignedIn(p config.Provider) bool {
+	if p.Kind == config.KindAntigravity {
+		if p.GeminiDir == "" {
+			return false
+		}
+		_, err := provider.ReadAntigravityToken(config.ExpandHome(p.GeminiDir))
+		return err == nil
+	}
+	auth := provider.ReadNativeAuth(p)
+	return auth.State != "missing"
+}
+
+func inheritPoolVariants(p, pool config.Provider) config.Provider {
 	if p.DefaultVariant == "" && pool.DefaultVariant != "" {
 		p.DefaultVariant = pool.DefaultVariant
 	}
@@ -86,12 +147,13 @@ func pickAntigravityMember(
 		}
 		p.Variants = merged
 	}
-	return chosen.name, p, nil
+	return p
 }
 
-func flattenAntigravityMembers(
+func flattenLaunchTierMembers(
 	cfg *config.Config,
 	pool config.Provider,
+	members []string,
 	inheritedModel string,
 	depth int,
 	seen map[string]bool,
@@ -100,9 +162,9 @@ func flattenAntigravityMembers(
 		return nil
 	}
 	var out []agyCandidate
-	for _, m := range pool.Members {
+	for _, m := range members {
 		mp, ok := cfg.Providers[m]
-		if !ok || mp.Kind != config.KindAntigravity {
+		if !ok || mp.Kind != pool.Kind {
 			continue
 		}
 		model := pool.MemberModels[m]
@@ -113,7 +175,7 @@ func flattenAntigravityMembers(
 			model = inheritedModel
 		}
 		if mp.IsPool() {
-			out = append(out, flattenAntigravityMembers(cfg, mp, model, depth+1, seen)...)
+			out = append(out, flattenLaunchTierMembers(cfg, mp, mp.AllMembers(), model, depth+1, seen)...)
 			continue
 		}
 		if seen[m] {
@@ -129,40 +191,125 @@ func flattenAntigravityMembers(
 	return out
 }
 
-func defaultAgyQuotaFetch(ctx context.Context, name string, p config.Provider) quota.Quota {
-	qp := p
-	if qp.Quota == "" && qp.QuotaCmd == "" {
-		qp.Quota = "antigravity"
-	}
-	return quota.Query(ctx, name, qp, "")
-}
-
-func pickBestAntigravityByQuota(ctx context.Context, candidates []agyCandidate, fetch agyQuotaFn) agyCandidate {
+func fetchLaunchQuotas(ctx context.Context, candidates []agyCandidate, fetch agyQuotaFn) map[string]quota.Quota {
 	if fetch == nil {
 		fetch = defaultAgyQuotaFetch
 	}
 	qctx, cancel := context.WithTimeout(ctx, agyPoolQuotaTimeout)
 	defer cancel()
 
-	scores := make([]float64, len(candidates))
+	out := make(map[string]quota.Quota, len(candidates))
+	var mu sync.Mutex
 	var wg sync.WaitGroup
-	for i, c := range candidates {
+	for _, c := range candidates {
 		wg.Add(1)
-		go func(idx int, cand agyCandidate) {
+		go func(cand agyCandidate) {
 			defer wg.Done()
 			q := fetch(qctx, cand.name, cand.provider)
-			scores[idx] = scoreAntigravityQuota(q)
-		}(i, c)
+			mu.Lock()
+			out[cand.name] = q
+			mu.Unlock()
+		}(c)
 	}
 	wg.Wait()
+	return out
+}
 
-	best := 0
-	for i := 1; i < len(candidates); i++ {
-		if agyQuotaBetter(scores[i], scores[best]) {
-			best = i
+func isQuotaExhaustedOrReserved(q quota.Quota, reserve float64) bool {
+	if q.Error != "" || q.NoSource {
+		return false
+	}
+	if spent, _ := q.Spent(); spent {
+		return true
+	}
+	if reserve > 0 {
+		s := scoreAntigravityQuota(q)
+		if s >= 0 && s < reserve {
+			return true
 		}
 	}
-	return candidates[best]
+	return false
+}
+
+func selectFromLaunchBucket(
+	candidates []agyCandidate,
+	strategy, prefer string,
+	quotas map[string]quota.Quota,
+	rotatePath, poolName string,
+	tierIdx int,
+) agyCandidate {
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+	switch strategy {
+	case config.StrategyOrder:
+		return candidates[0]
+	case config.StrategyRotate:
+		key := poolName
+		if tierIdx > 0 {
+			key = fmt.Sprintf("%s:t%d", poolName, tierIdx)
+		}
+		idx := nextAgyRotateIndex(rotatePath, key)
+		return candidates[idx%len(candidates)]
+	default: // smart / least-used
+		ranked := append([]agyCandidate(nil), candidates...)
+		sort.SliceStable(ranked, func(i, j int) bool {
+			qi, qj := quotas[ranked[i].name], quotas[ranked[j].name]
+			if prefer == config.PreferSoonestReset {
+				ri, rj := qi.NextReset(), qj.NextReset()
+				if ri != nil && rj != nil && !ri.Equal(*rj) {
+					return ri.Before(*rj)
+				}
+				if (ri != nil) != (rj != nil) {
+					return ri != nil
+				}
+			}
+			return agyQuotaBetter(scoreAntigravityQuota(qi), scoreAntigravityQuota(qj))
+		})
+		return ranked[0]
+	}
+}
+
+func formatLaunchReason(member string, q quota.Quota, tier int, strategy string, fallback bool) string {
+	var parts []string
+	if score := scoreAntigravityQuota(q); score >= 0 {
+		parts = append(parts, fmt.Sprintf("%.0f%% left", score))
+	}
+	if r := q.NextReset(); r != nil {
+		if d := time.Until(*r); d > 0 {
+			parts = append(parts, "resets "+shortDuration(d))
+		}
+	}
+	if len(parts) == 0 {
+		parts = append(parts, fmt.Sprintf("tier %d · %s", tier, strategy))
+	}
+	if fallback {
+		parts = append(parts, "fallback")
+	}
+	return strings.Join(parts, ", ")
+}
+
+func shortDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	h := int(d.Hours())
+	m := int(d.Minutes()) % 60
+	if m == 0 {
+		return fmt.Sprintf("%dh", h)
+	}
+	return fmt.Sprintf("%dh%dm", h, m)
+}
+
+func defaultAgyQuotaFetch(ctx context.Context, name string, p config.Provider) quota.Quota {
+	qp := p
+	if qp.Kind == config.KindAntigravity && qp.Quota == "" && qp.QuotaCmd == "" {
+		qp.Quota = "antigravity"
+	}
+	return quota.Query(ctx, name, qp, "")
 }
 
 // scoreAntigravityQuota returns:

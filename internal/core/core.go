@@ -107,7 +107,8 @@ func SetEngineDefault(cfg *config.Config, k config.Kind, target string) error {
 func onlyMemberOf(cfg *config.Config, name string) (string, bool) {
 	for _, poolName := range cfg.Names() {
 		p := cfg.Providers[poolName]
-		if p.IsPool() && len(p.Members) == 1 && p.Members[0] == name {
+		members := p.AllMembers()
+		if p.IsPool() && len(members) == 1 && members[0] == name {
 			return poolName, true
 		}
 	}
@@ -119,19 +120,55 @@ func onlyMemberOf(cfg *config.Config, name string) (string, bool) {
 // config, so in-place edits would corrupt it if validation later rejects.
 func dropMember(c *config.Config, name string) {
 	for poolName, p := range c.Providers {
-		if !p.IsPool() || !containsMember(p.Members, name) {
+		if !p.IsPool() {
 			continue
 		}
-		kept := make([]string, 0, len(p.Members))
-		for _, m := range p.Members {
-			if m != name {
-				kept = append(kept, m)
+		changed := false
+		if containsMember(p.Members, name) {
+			kept := make([]string, 0, len(p.Members))
+			for _, m := range p.Members {
+				if m != name {
+					kept = append(kept, m)
+				}
+			}
+			p.Members = kept
+			changed = true
+		}
+		if len(p.Tiers) > 0 {
+			tiers := make([]config.Tier, 0, len(p.Tiers))
+			for _, t := range p.Tiers {
+				if containsMember(t.Members, name) {
+					kept := make([]string, 0, len(t.Members))
+					for _, m := range t.Members {
+						if m != name {
+							kept = append(kept, m)
+						}
+					}
+					t.Members = kept
+					changed = true
+				}
+				if len(t.Members) > 0 {
+					tiers = append(tiers, t)
+				}
+			}
+			if changed {
+				p.Tiers = tiers
 			}
 		}
-		p.Members = kept
-		p.MemberModels = cloneModels(p.MemberModels)
-		delete(p.MemberModels, name)
-		c.Providers[poolName] = p
+		if len(p.Routes) > 0 {
+			for k, v := range p.Routes {
+				if v == name {
+					p.Routes = cloneModels(p.Routes)
+					delete(p.Routes, k)
+					changed = true
+				}
+			}
+		}
+		if changed {
+			p.MemberModels = cloneModels(p.MemberModels)
+			delete(p.MemberModels, name)
+			c.Providers[poolName] = p
+		}
 	}
 }
 
@@ -153,6 +190,37 @@ func renameMember(c *config.Config, from, to string) {
 			}
 			p.Members = ms
 			changed = true
+		}
+		if len(p.Tiers) > 0 {
+			tiers := make([]config.Tier, len(p.Tiers))
+			copy(tiers, p.Tiers)
+			tierChanged := false
+			for ti, t := range tiers {
+				if containsMember(t.Members, from) {
+					ms := make([]string, len(t.Members))
+					copy(ms, t.Members)
+					for i := range ms {
+						if ms[i] == from {
+							ms[i] = to
+						}
+					}
+					tiers[ti].Members = ms
+					tierChanged = true
+				}
+			}
+			if tierChanged {
+				p.Tiers = tiers
+				changed = true
+			}
+		}
+		if len(p.Routes) > 0 {
+			for k, v := range p.Routes {
+				if v == from {
+					p.Routes = cloneModels(p.Routes)
+					p.Routes[k] = to
+					changed = true
+				}
+			}
 		}
 		if v, ok := p.MemberModels[from]; ok {
 			p.MemberModels = cloneModels(p.MemberModels)
@@ -386,7 +454,7 @@ func QuickStatus(cfg *config.Config, name string) Status {
 // its own; it is missing one only when a member is.
 func noKey(cfg *config.Config, p config.Provider) bool {
 	if p.IsPool() {
-		for _, m := range p.Members {
+		for _, m := range p.AllMembers() {
 			if noKey(cfg, cfg.Providers[m]) {
 				return true
 			}
@@ -419,10 +487,11 @@ func needsLogin(cfg *config.Config, p config.Provider) bool {
 }
 
 func needsLoginPool(cfg *config.Config, p config.Provider, depth int) bool {
-	if depth > config.MaxPoolDepth || len(p.Members) == 0 {
+	members := p.AllMembers()
+	if depth > config.MaxPoolDepth || len(members) == 0 {
 		return true
 	}
-	for _, m := range p.Members {
+	for _, m := range members {
 		mp, ok := cfg.Providers[m]
 		if !ok {
 			continue

@@ -395,30 +395,36 @@ func validateQuota(name, q string) error {
 	return nil
 }
 
-// validatePool checks a routing pool: its members exist, share its kind and
-// wire, do not lead back to it and nest no deeper than MaxPoolDepth, and its
-// strategy and model mapping name members.
+// validatePool checks a routing pool: its members exist, share its kind,
+// do not lead back to it and nest no deeper than MaxPoolDepth, and its
+// strategy, tiers, reserve, prefer, routes and model mapping are valid.
 func validatePool(cfg *Config, name string, p Provider) error {
-	switch p.Strategy {
-	case "", StrategyOrder, StrategyRotate, StrategyLeastUsed, StrategySmart:
-	default:
-		return fmt.Errorf("provider %q has invalid strategy %q; must be order, rotate, least-used or smart", name, p.Strategy)
+	if len(p.Members) > 0 && len(p.Tiers) > 0 {
+		return fmt.Errorf("pool %q sets both members and tiers; use one or the other", name)
+	}
+	if err := validateStrategy(name, p.Strategy); err != nil {
+		return err
+	}
+	if err := validatePrefer(name, p.Prefer); err != nil {
+		return err
+	}
+	if _, err := ParseReserve(p.Reserve); err != nil {
+		return fmt.Errorf("pool %q: %w", name, err)
 	}
 	if err := poolDepth(cfg, name, nil); err != nil {
 		return err
 	}
+	tiers := p.EffectiveTiers()
 	seen := map[string]bool{}
-	for _, m := range p.Members {
+	var hasNative, hasEndpoint bool
+	validateMember := func(m string, allowDup bool) error {
 		if m == name {
 			return fmt.Errorf("pool %q lists itself as a member", name)
 		}
-		if seen[m] {
+		if !allowDup && seen[m] {
 			return fmt.Errorf("pool %q lists member %q twice", name, m)
 		}
 		seen[m] = true
-		// A member is a provider, an account, or an account and a model. The
-		// last two became providers of their account when the config was
-		// resolved, so all three are read the same way here.
 		mp, ok := cfg.Providers[m]
 		if !ok {
 			return fmt.Errorf("pool %q names unknown member %q: no provider, account, or account/model of that name", name, m)
@@ -429,9 +435,51 @@ func validatePool(cfg *Config, name string, p Provider) error {
 		if mp.implicit && mp.Account == "" {
 			return fmt.Errorf("pool %q names %q, which resolves to no account", name, m)
 		}
-		if mp.BaseURL == "" && !mp.IsPool() && p.Kind != KindAntigravity {
-			return fmt.Errorf("pool %q names %q, which has no base_url (it signs in through the engine itself); a pool member needs an endpoint", name, m)
+		if mp.Kind == KindPi && mp.PiProvider != "" && mp.PiDir == "" {
+			return fmt.Errorf("pool %q names %q, which uses an existing pi provider without an isolated pi_dir", name, m)
 		}
+		if mp.IsPool() {
+			if cfg.IsLaunchTimePool(m) {
+				hasNative = true
+			} else {
+				hasEndpoint = true
+			}
+		} else if mp.UsesEngineLogin() {
+			hasNative = true
+		} else {
+			hasEndpoint = true
+		}
+		return nil
+	}
+	for i, t := range tiers {
+		if len(t.Members) == 0 {
+			return fmt.Errorf("pool %q tier %d has no members", name, i+1)
+		}
+		if err := validateStrategy(name, t.Strategy); err != nil {
+			return err
+		}
+		if err := validatePrefer(name, t.Prefer); err != nil {
+			return err
+		}
+		if _, err := ParseReserve(t.Reserve); err != nil {
+			return fmt.Errorf("pool %q tier %d: %w", name, i+1, err)
+		}
+		for _, m := range t.Members {
+			if err := validateMember(m, false); err != nil {
+				return err
+			}
+		}
+	}
+	for k, target := range p.Routes {
+		if strings.TrimSpace(k) == "" {
+			return fmt.Errorf("pool %q has an empty route key", name)
+		}
+		if err := validateMember(target, true); err != nil {
+			return err
+		}
+	}
+	if hasNative && hasEndpoint {
+		return fmt.Errorf("pool %q mixes native-login providers with API-endpoint providers; split them into separate pools", name)
 	}
 	for m := range p.MemberModels {
 		if !seen[m] {
@@ -439,10 +487,28 @@ func validatePool(cfg *Config, name string, p Provider) error {
 		}
 	}
 	// A pi pool is registered in models.json and needs a model for pi to pick.
-	if p.Kind == KindPi && p.Model == "" {
+	if p.Kind == KindPi && p.Model == "" && !hasNative {
 		return fmt.Errorf("pi pool %q needs a model; set model to the name to request", name)
 	}
 	return validateVariants(name, p)
+}
+
+func validateStrategy(name, s string) error {
+	switch s {
+	case "", StrategyOrder, StrategyRotate, StrategyLeastUsed, StrategySmart:
+		return nil
+	default:
+		return fmt.Errorf("provider %q has invalid strategy %q; must be order, rotate, least-used or smart", name, s)
+	}
+}
+
+func validatePrefer(name, prefer string) error {
+	switch prefer {
+	case "", PreferSoonestReset, PreferMostLeft:
+		return nil
+	default:
+		return fmt.Errorf("pool %q has invalid prefer %q; must be soonest-reset or most-left", name, prefer)
+	}
 }
 
 // poolDepth rejects a pool whose members lead back to it, or that nests
@@ -461,8 +527,13 @@ func poolDepth(cfg *Config, name string, path []string) error {
 	if len(path) > MaxPoolDepth {
 		return fmt.Errorf("pool %q nests deeper than %d: %s", path[0], MaxPoolDepth, strings.Join(path, " → "))
 	}
-	for _, m := range p.Members {
+	for _, m := range p.AllMembers() {
 		if err := poolDepth(cfg, m, path); err != nil {
+			return err
+		}
+	}
+	for _, target := range p.Routes {
+		if err := poolDepth(cfg, target, path); err != nil {
 			return err
 		}
 	}
