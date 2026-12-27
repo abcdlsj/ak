@@ -238,7 +238,7 @@ func providerTable(rows []usage.ProviderRow, width, limit, cursor int) string {
 		} else {
 			ln.add(rowStyle, "  ")
 		}
-		ln.add(rowStyle, fmt.Sprintf("%-*s %8s ", nameW, truncate(r.Name, nameW), humanize(r.Tokens)))
+		ln.add(rowStyle, pad(truncate(r.Name, nameW), nameW)+right(humanize(r.Tokens), 9)+" ")
 		if r.Cost > 0 {
 			ln.add(rowStyle, fmt.Sprintf("%9s", "$"+humanizeMoney(r.Cost)))
 		} else {
@@ -269,7 +269,7 @@ func modelTable(rows []usage.ModelRow, width, limit int) string {
 			b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d more", len(rows)-limit)) + "\n")
 			break
 		}
-		b.WriteString(fmt.Sprintf("  %-*s %8s %9s\n", nameW, truncate(r.Model, nameW), humanize(r.Tokens), costCell(r.Cost)))
+		b.WriteString("  " + pad(truncate(r.Model, nameW), nameW) + right(humanize(r.Tokens), 9) + " " + costCell(r.Cost) + "\n")
 	}
 	return b.String()
 }
@@ -298,8 +298,7 @@ func agyTable(rows []usage.AgyActivity, width int) string {
 		if !r.Last.IsZero() {
 			last = r.Last.Local().Format("01-02 15:04")
 		}
-		b.WriteString(fmt.Sprintf("  %-*s %6d conv  %8s steps  %s\n",
-			nameW, truncate(r.Provider, nameW), r.Conversations, humanize(r.Steps), dimStyle.Render(last)))
+		b.WriteString(fmt.Sprintf("  %s %6d conv  %8s steps  %s\n", pad(truncate(r.Provider, nameW), nameW), r.Conversations, humanize(r.Steps), dimStyle.Render(last)))
 	}
 	return b.String()
 }
@@ -337,9 +336,7 @@ func (p *usagePage) view(a *app, w, h int) string {
 		title += "  ·  " + usageRanges[p.rng].label
 	}
 	head := "  " + muted.Render(left(title, nw)+right("Tokens", 11)+right("Share", shareW)+right("Est. cost", moneyW))
-	if sum.TotalTokens == 0 {
-		head = "  " + muted.Render("Activity   "+usageRanges[p.rng].label)
-	}
+
 	var rows []string
 	add := func(name string, tokens int64, cost float64) {
 		amount := right(humanize(tokens), 11)
@@ -364,9 +361,17 @@ func (p *usagePage) view(a *app, w, h int) string {
 			add(r.Model, r.Tokens, r.Cost)
 		}
 	}
+	// Native activity has no token or price data. Keep its units in a
+	// separate section, with its own header even after scrolling.
+	tokenRows := len(rows)
+	convW, stepsW := 14, 15
+	if width < 42 {
+		convW, stepsW = 10, 11
+	}
+	activityName := max(7, width-convW-stepsW)
 	for _, r := range a.usage.agy[usageRanges[p.rng].days] {
 		if r.Conversations > 0 && (p.provider == "" || p.provider == r.Provider) {
-			rows = append(rows, fmt.Sprintf("%s  Antigravity  %d conv  %s steps", r.Provider, r.Conversations, humanize(r.Steps)))
+			rows = append(rows, left(singleLine(r.Provider), activityName)+right(fmt.Sprintf("%d conv", r.Conversations), convW)+right(humanize(r.Steps)+" steps", stepsW))
 		}
 	}
 	if len(rows) == 0 {
@@ -374,19 +379,34 @@ func (p *usagePage) view(a *app, w, h int) string {
 	}
 	p.cursor = clamp(p.cursor, 0, len(rows)-1)
 	summary := ""
-	if h >= 5 && sum.TotalTokens > 0 {
+	if h >= 6 && sum.TotalTokens > 0 {
 		summary = fmt.Sprintf("  %s tokens   %d requests", humanize(sum.TotalTokens), sum.Requests)
 		if sum.TotalCost > 0 {
 			summary += "   $" + humanizeMoney(sum.TotalCost) + " estimated"
 		}
 		h -= 2
 	}
-	first, end := windowRows(len(rows), p.cursor, h-1)
-	var lines []string
-	if h >= 2 {
-		lines = append(lines, head)
+	count := max(1, h-1)
+	first, end := windowRows(len(rows), p.cursor, count)
+	if first < tokenRows && end > tokenRows {
+		first, end = windowRows(len(rows), p.cursor, count-1)
 	}
+	var lines []string
 	for i := first; i < end; i++ {
+		if h >= 2 && i == first && i < tokenRows {
+			lines = append(lines, head)
+		}
+		if h >= 2 && i == max(first, tokenRows) {
+			title := "Antigravity"
+			conversationTitle := "Conversations"
+			if convW < 14 {
+				conversationTitle = "Chats"
+			}
+			if activityName < 13 {
+				title = "agy"
+			}
+			lines = append(lines, "  "+muted.Render(left(title, activityName)+right(conversationTitle, convW)+right("Steps", stepsW)))
+		}
 		r := selectedRow(i == p.cursor)
 		style := rowStyle
 		if r.picked {

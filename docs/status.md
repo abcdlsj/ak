@@ -234,7 +234,7 @@ When all commands have moved to other origins and the preset's billing host
 is unused, ak asks for a quota key or explicit billing base before sending
 credentials. A missing balance does not prevent launching a command.
 
-For example, these settings give the shared connection its own default
+For example, these settings give the shared provider its own default
 endpoint for each protocol. A command's explicit `base_url` still wins.
 
 ```toml

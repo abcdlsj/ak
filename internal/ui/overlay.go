@@ -120,7 +120,7 @@ func (o *helpOverlay) view(a *app, w int) string {
 	case pageHome:
 		body = `enter   Run          v  Choose variant
 e       Edit endpoint, key and model
-o       Edit shared connection and quota
+o       Edit shared provider and quota
 i       Inspect details and pool routing
 /       Find         ←→ Filter by engine
 n       New          p  New pool
@@ -130,12 +130,12 @@ l       Sign in      r  Refresh
 d       Delete       s  Sync commands
 *       Set initial selection`
 	case pageAccounts:
-		body = `enter   Edit connection, addresses and keys
-/       Find a connection or command
+		body = `enter   Edit provider, addresses and keys
+/       Find a provider or command
 a       New sign-in   l  Renew login
-n       Add a command using this connection
+n       Add a command using this provider
 m       Plan model    r  Refresh quotas
-d       Delete unused connection`
+d       Delete unused provider`
 	case pageUsage:
 		body = `←→      Change date range
 enter   Show models for a command

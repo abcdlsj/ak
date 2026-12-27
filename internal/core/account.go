@@ -25,7 +25,7 @@ func SetAccount(cfg *config.Config, name string, a config.Account) error {
 // Strip inherited values against the old account before resolving the new one.
 func EditConnection(cfg *config.Config, name string, a config.Account, endpoints map[string]string) error {
 	if cur, ok := cfg.Accounts[name]; !ok || cur.Vendor != a.Vendor {
-		return fmt.Errorf("unknown connection %q", name)
+		return fmt.Errorf("unknown provider %q", name)
 	}
 	for n := range endpoints {
 		if cfg.Providers[n].Account != name {

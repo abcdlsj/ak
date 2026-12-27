@@ -82,6 +82,10 @@ func limiting(q quota.Quota) quota.Window {
 }
 
 func (c launchColumns) reading(r *row, v *card, spin string) {
+	if v != nil && v.read && v.q.Error == "" && len(v.q.Accounts) > 0 {
+		r.add(secondary, right(remoteCount(len(v.q.Accounts)), c.amount+c.period))
+		return
+	}
 	if v == nil || !v.read || v.q.NoSource || v.q.Error != "" || len(v.q.Windows) == 0 && v.q.Balance == nil {
 		style, s := quotaLine(v, spin, c.numberWidth())
 		if v == nil || v.q.NoSource || s == "—" {
@@ -135,15 +139,18 @@ func windowName(s string) string {
 // Balance columns belong to windows, never to a position in a provider’s
 // response. If labels collide, keep the full per-row breakdown instead.
 type balanceColumns struct {
-	timed             bool
-	width, name, slot int
-	labels            []string
-	cash              bool
+	width, name, cash int
+	periods           []periodColumn
+}
+type periodColumn struct {
+	label         string
+	amount, reset int
 }
 
 func balanceLayout(w int, cards []*card) balanceColumns {
 	b := balanceColumns{width: w, name: 13}
-	seen := map[string]bool{}
+	var labels []string
+	timed := map[string]bool{}
 	collision := false
 	values := 0
 	for _, v := range cards {
@@ -155,7 +162,7 @@ func balanceLayout(w int, cards []*card) balanceColumns {
 			values++
 		}
 		if v.q.Balance != nil {
-			b.cash = true
+			b.cash = 13
 		}
 		rowNames := map[string]bool{}
 		for _, win := range v.q.Windows {
@@ -164,19 +171,34 @@ func balanceLayout(w int, cards []*card) balanceColumns {
 				collision = true
 			}
 			rowNames[k] = true
-			if win.Resets != nil {
-				b.timed = true
+			if _, ok := timed[k]; !ok {
+				labels = append(labels, k)
 			}
-			if !seen[k] {
-				seen[k] = true
-				b.labels = append(b.labels, k)
-			}
+			timed[k] = timed[k] || win.Resets != nil
 		}
 	}
 	b.name = min(b.name, max(8, w/3))
-	room := w - b.name
-	if b.cash {
-		room -= 13
+	room := w - b.name - b.cash
+	// Prefer percentages to reset times. A wide label such as "overflow"
+	// costs cells only in its own column.
+	resetWidth := 0
+	for _, label := range labels {
+		room -= max(4, lipgloss.Width(label)) + 2
+		if timed[label] {
+			resetWidth += 8
+		}
+	}
+	if room < 0 && room >= -3 && b.name+room >= 12 {
+		b.name += room
+		room = 0
+	}
+	if collision || values < 2 || room < 0 {
+		b.cash = 0
+		return b
+	}
+	showReset := room >= resetWidth
+	if showReset {
+		room -= resetWidth
 	}
 	// Ordered by duration for the common names. Other labels stay in source order.
 	order := []string{"1h", "3h", "4h", "5h", "6h", "12h", "day", "24h", "week", "7d", "month", "30d"}
@@ -186,40 +208,37 @@ func balanceLayout(w int, cards []*card) balanceColumns {
 		}
 		return len(order)
 	}
-	slices.SortStableFunc(b.labels, func(a, b string) int { return rank(a) - rank(b) })
-	b.slot = min(20, room/max(1, len(b.labels)))
-	b.timed = b.timed && b.slot >= 15
-	for _, label := range b.labels {
-		if lipgloss.Width(label) > b.slot-2 {
-			collision = true
+	slices.SortStableFunc(labels, func(a, b string) int { return rank(a) - rank(b) })
+	extra := min(7, room/max(1, len(labels)))
+	for _, label := range labels {
+		col := periodColumn{label: label, amount: max(4, lipgloss.Width(label)) + extra}
+		if showReset && timed[label] {
+			col.reset = 8
 		}
-		if lipgloss.Width(label) > b.slot-10 {
-			b.timed = false
-		}
+		b.periods = append(b.periods, col)
 	}
-	// A lone reading needs no cross-row alignment. Keep its labels by the values.
-	if collision || b.slot < 8 || values < 2 {
-		b.slot = 0
+	// Cash can be the only measurement.
+	if len(labels) == 0 && b.cash > 0 {
+		b.cash = min(18, w-b.name)
 	}
 	return b
 }
+
 func (b balanceColumns) heading() string {
-	s := left("Connection", b.name)
-	if b.slot == 0 {
+	name := "Provider"
+	if b.name < 10 {
+		name = "Name"
+	}
+	s := left(name, b.name)
+	if len(b.periods) == 0 && b.cash == 0 {
 		return muted.Render(s + "Quota left")
 	}
-	for _, label := range b.labels {
-		if b.timed {
-			s += right(label, b.slot-10) + right("Reset", 8) + "  "
-		} else {
-			s += right(label, b.slot-2) + "  "
-		}
+	for _, col := range b.periods {
+		s += right(col.label, col.amount) + right("Reset", col.reset) + "  "
 	}
-	if b.cash {
-		s += right("Balance", 13)
-	}
-	return muted.Render(s)
+	return muted.Render(s + right("Balance", b.cash))
 }
+
 func (b balanceColumns) render(r *row, v *card, spin string) {
 	style := rowStyle
 	if r.picked {
@@ -227,51 +246,43 @@ func (b balanceColumns) render(r *row, v *card, spin string) {
 	}
 	r.add(style, left(singleLine(v.title), b.name))
 	q := v.q
-	if b.slot == 0 || !v.read || q.Error != "" || q.NoSource || len(q.Windows) == 0 && q.Balance == nil {
-		st, s := quotaLine(v, spin, b.width-b.name)
-		if s == "—" {
-			st = muted
-		}
-		if b.slot > 0 && s == "—" {
-			n := b.slot - 2
-			if b.timed {
-				n -= 8
-			}
-			if len(b.labels) == 0 {
-				n = 13
-			}
-			s = right(s, n)
-		}
-		r.add(st, s)
+	if len(b.periods) == 0 && b.cash == 0 {
+		r.add(quotaLine(v, spin, b.width-b.name))
 		return
 	}
-	for _, label := range b.labels {
-		amount, reset := "", ""
+	if !v.read || q.Error != "" || q.NoSource || len(q.Windows) == 0 && q.Balance == nil {
+		st, s := quotaLine(v, spin, b.width-b.name)
+		first := b.cash
+		if len(b.periods) > 0 {
+			first = b.periods[0].amount
+		}
+		// Status text spans the values area. A missing reading occupies the
+		// first numeric cell and cannot be mistaken for a balance of zero.
+		if q.NoSource || s == "—" || s == "no source" {
+			st, s = muted, "—"
+		}
+		r.add(st, right(s, max(first, lipgloss.Width(s))))
+		return
+	}
+	for _, col := range b.periods {
+		value, reset := "", ""
 		st := muted
 		for _, win := range q.Windows {
-			if windowName(win.Name) == label {
-				amount = fmt.Sprintf("%.0f%%", win.Left())
+			if windowName(win.Name) == col.label {
+				value = fmt.Sprintf("%.0f%%", win.Left())
 				reset = resetCell(win)
 				st = allowanceStyle(win.Left())
 				break
 			}
 		}
-		if b.timed {
-			r.add(st, right(amount, b.slot-10))
-			r.add(muted, right(reset, 8)+"  ")
-		} else {
-			r.add(st, right(amount, b.slot-2)+"  ")
-		}
+		r.add(st, right(value, col.amount))
+		r.add(muted, right(reset, col.reset)+"  ")
 	}
-	if b.cash {
-		if q.Balance != nil {
-			style := rowStyle
-			if *q.Balance <= 0 {
-				style = errStyle
-			}
-			r.add(style, right(strings.TrimSpace(singleLine(q.Currency)+" "+money(*q.Balance)), 13))
-		} else {
-			r.add(muted, right("", 13))
+	if b.cash != 0 && q.Balance != nil {
+		style := rowStyle
+		if *q.Balance <= 0 {
+			style = errStyle
 		}
+		r.add(style, right(strings.TrimSpace(singleLine(q.Currency)+" "+money(*q.Balance)), b.cash))
 	}
 }

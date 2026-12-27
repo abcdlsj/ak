@@ -243,7 +243,7 @@ func (e *editor) view(a *app, w int, title, scope, extra string) string {
 	return strings.Join(append(lines, "  "+hints(w-2, keys...)), "\n")
 }
 
-// One command and its connection share the editor, but save to their own
+// One command and its provider share the editor, but save to their own
 // owners. Unchanged inherited endpoints remain absent from providers.toml.
 type formOverlay struct {
 	command, replacementCommand string
@@ -531,7 +531,7 @@ func (o *formOverlay) view(a *app, w int) string {
 		return o.pickView(a, w)
 	}
 	if o.connection != "" {
-		title := "Connection  /  " + o.connection
+		title := "Provider  /  " + o.connection
 		current := o.fields[o.cursor]
 		if strings.HasPrefix(current.label, "Quota ") {
 			qp, _ := a.cfg.AccountProvider(o.connection)
@@ -551,12 +551,12 @@ func (o *formOverlay) view(a *app, w int) string {
 	}
 	extra := ""
 	if !d.IsNew() && d.Account != "" {
-		extra = "ctrl+o connection"
+		extra = "ctrl+o provider"
 	}
 	return o.editor.view(a, w, title, o.scope, extra)
 }
 
-// A new command picks its engine horizontally, its connection vertically.
+// A new command picks its engine horizontally, its provider vertically.
 type sourceChoice struct{ id, label string }
 
 func (o *formOverlay) choices(cfg *config.Config) []sourceChoice {
@@ -575,7 +575,7 @@ func (o *formOverlay) choices(cfg *config.Config) []sourceChoice {
 			continue
 		}
 		if _, ok := cfg.OnAccount(n, config.Kind(d.Kind)); ok {
-			add(choiceAccount+n, n+" · existing connection")
+			add(choiceAccount+n, n+" · existing provider")
 		}
 	}
 	if d.choice == "" {
@@ -586,7 +586,7 @@ func (o *formOverlay) choices(cfg *config.Config) []sourceChoice {
 			add(choiceNative, "Sign in with "+config.Kind(d.Kind).CommandName())
 			for _, v := range vendor.All() {
 				if _, ok := v.Endpoint(d.Kind); ok {
-					add(choiceVendor+v.ID, v.Name+" · new connection")
+					add(choiceVendor+v.ID, v.Name+" · new provider")
 				}
 			}
 		}
@@ -678,7 +678,7 @@ type editorSession struct {
 	err  error
 }
 
-// RunEditor edits a command, pool or shared connection in the shell.
+// RunEditor edits a command, pool or shared provider in the shell.
 func RunEditor(cfg *config.Config, d *Draft) (string, error) {
 	a := newApp(cfg)
 	var form overlay = newFormOverlay(d)
@@ -686,7 +686,7 @@ func RunEditor(cfg *config.Config, d *Draft) (string, error) {
 		name := d.Orig()
 		if p, ok := cfg.Providers[name]; !ok {
 			if _, exists := cfg.Accounts[name]; !exists {
-				return "", errors.New("unknown connection")
+				return "", errors.New("unknown provider")
 			}
 			form = newConnectionForm(name)
 		} else if p.IsPool() {

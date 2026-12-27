@@ -81,23 +81,23 @@ back to the default. A short list scrolls in place. Press `q` to leave.
 | View | What you can do |
 | --- | --- |
 | `1` Launch | `enter` runs the selection, `v` picks a variant, `/` filters and `←` / `→` switch engines. `b` binds here. `x` lists more actions. |
-| `2` Connections | One row per shared account or standalone command. `enter` edits the connection. `a` signs in, `l` renews a login and `n` adds a command. |
+| `2` Providers | One row per balance. Remote accounts show as `provider/account`. The selection and `enter` apply to the local provider. `a` signs in, `l` renews a login and `n` adds a command. |
 | `3` Usage | `←` / `→` change the range. `enter` shows a command's models and `esc` returns to the list. |
 
 Use `tab` to switch views and `?` for shortcuts. The launcher reads balances
 as it opens. Launch shows the period with the least remaining allowance and
-its reset time. A zero balance takes priority. Connections and `ak quota`
+its reset time. A zero balance takes priority. Providers and `ak quota`
 show the other periods side by side where space permits. `r` refreshes them. A live model check runs only on `c`.
 Run `ak board` separately for the full quota and usage charts.
 
-### Editing a command or a shared connection
+### Editing a command or a shared provider
 
 Select a command and press `e` to edit its endpoint, key and model.
 `ak edit <name>` opens the same editor directly. It checks command names
-first, then shared connection names. A shared
+first, then shared provider names. A shared
 key lists the commands that use it. Press `o` from Launch to see the entire
-connection. Each named command override takes priority over the protocol
-default. Clear an override with `ctrl+u` to follow the connection again.
+provider. Each named command override takes priority over the protocol
+default. Clear an override with `ctrl+u` to follow the provider again.
 A pool opens a member list instead. Native login uses an isolated directory.
 
 Move between fields with `↑` and `↓`. Type a value or cycle choices with

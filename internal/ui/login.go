@@ -73,9 +73,9 @@ func (o *loginOverlay) init(a *app) tea.Cmd {
 		if _, exists := a.cfg.Accounts[o.vendorID]; exists {
 			o.name = ""
 			o.fixed = false
-			o.add("Connection", &o.name, "choose a new name", "This service is already connected · use a new name")
+			o.add("Provider", &o.name, "choose a new name", "This service is already connected · use a new name")
 		} else if !o.fixed {
-			o.add("Connection", &o.name, o.vendorID, "Blank uses "+o.vendorID)
+			o.add("Provider", &o.name, o.vendorID, "Blank uses "+o.vendorID)
 		}
 	}
 	if o.chosen().Method == vendor.LoginPaste {

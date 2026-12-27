@@ -19,7 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// Launch, Connections and the board use the same balance readings.
+// Launch, Providers and the board use the same balance readings.
 type quotaStore struct {
 	cards   []*card
 	byKey   map[string]*card
@@ -100,19 +100,27 @@ func readCard(c *card) tea.Cmd {
 	}
 }
 
-// shown is the cards the board draws: an ak service, once read, as a card
-// for each of its accounts, in its place.
+// readings expands a service into the same named rows for the board, CLI
+// and provider table. The local key remains the owner of every child row.
+func (c *card) readings() []*card {
+	if !c.read || c.q.Error != "" || len(c.q.Accounts) == 0 {
+		return []*card{c}
+	}
+	rows := make([]*card, 0, len(c.q.Accounts))
+	for _, q := range c.q.Accounts {
+		name := singleLine(q.Provider)
+		if c.title != "" && !strings.HasPrefix(name, c.title+"/") {
+			name = c.title + "/" + name
+		}
+		rows = append(rows, &card{key: c.key, title: name, sub: c.title + " · " + dash(singleLine(q.Source)), p: c.p, hue: hueOf(name), q: q, read: true, readAt: c.readAt, reading: c.reading})
+	}
+	return rows
+}
+
 func (s *quotaStore) shown() []*card {
 	var out []*card
 	for _, c := range s.cards {
-		if !c.read || len(c.q.Accounts) == 0 {
-			out = append(out, c)
-			continue
-		}
-		for _, q := range c.q.Accounts {
-			out = append(out, &card{key: c.key + "/" + q.Provider, title: q.Provider, sub: c.title + " · " + dash(q.Source),
-				p: c.p, hue: hueOf(q.Provider), q: q, read: true, readAt: c.readAt, reading: c.reading})
-		}
+		out = append(out, c.readings()...)
 	}
 	return out
 }
@@ -187,16 +195,14 @@ func singleLine(s string) string { return strings.Join(strings.Fields(ansi.Strip
 func InlineQuota(results []quota.Quota, width int) string {
 	width = max(1, width-1)
 	var cards []*card
-	add := func(q quota.Quota) { cards = append(cards, &card{title: singleLine(q.Provider), q: q, read: true}) }
 	for _, q := range results {
-		if len(q.Accounts) == 0 {
-			add(q)
-		} else {
-			for _, child := range q.Accounts {
-				add(child)
-			}
-		}
+		c := &card{title: singleLine(q.Provider), q: q, read: true}
+		cards = append(cards, c.readings()...)
 	}
+	return balanceTable(cards, width)
+}
+
+func balanceTable(cards []*card, width int) string {
 	layout := balanceLayout(width, cards)
 	lines := []string{truncate(layout.heading(), width)}
 	for _, c := range cards {
@@ -229,6 +235,9 @@ func quotaLine(c *card, spin string, w int) (lipgloss.Style, string) {
 		}
 		return errStyle, quotaError(c)
 	}
+	if n := len(q.Accounts); n > 0 {
+		return secondary, remoteCount(n)
+	}
 	var parts []string
 	used := 0.0
 	windows := slices.Clone(q.Windows)
@@ -244,15 +253,33 @@ func quotaLine(c *card, spin string, w int) (lipgloss.Style, string) {
 	if q.Balance != nil {
 		parts = append(parts, strings.TrimSpace(singleLine(q.Currency)+" "+money(*q.Balance)))
 	}
-	for _, child := range q.Accounts {
-		st, s := quotaLine(&card{q: child, read: true}, spin, w)
-		parts = append(parts, strings.TrimPrefix(child.Provider, c.title+"/")+" "+st.Render(s))
-	}
 	if len(parts) == 0 {
 		return dimStyle, dash(singleLine(q.Detail))
 	}
 	if c.reading {
 		parts = append(parts, spin)
 	}
-	return allowanceStyle(100 - used), strings.Join(parts, "   ")
+	if q.Balance != nil && *q.Balance <= 0 {
+		used = 100
+	}
+	for _, gap := range []string{"   ", "  ", " "} {
+		if line := strings.Join(parts, gap); lipgloss.Width(line) <= w {
+			return allowanceStyle(100 - used), line
+		}
+	}
+	// Leave full values intact on narrow terminals.
+	for i := len(parts) - 1; i > 0; i-- {
+		line := strings.Join(parts[:i], " ") + fmt.Sprintf(" +%d", len(parts)-i)
+		if lipgloss.Width(line) <= w {
+			return allowanceStyle(100 - used), line
+		}
+	}
+	return allowanceStyle(100 - used), parts[0]
+}
+
+func remoteCount(n int) string {
+	if n == 1 {
+		return "1 account"
+	}
+	return fmt.Sprintf("%d accounts", n)
 }

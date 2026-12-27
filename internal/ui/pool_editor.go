@@ -359,7 +359,11 @@ func (o *poolEditorOverlay) view(a *app, w int) string {
 		}
 		col := min(25, max(w/3, 10))
 		r.add(rowStyle, pad(truncate(n, col-1), col))
-		r.add(compactQuotaCell(a, n))
+		style, value := compactQuotaCell(a, n)
+		if lipgloss.Width(value) < 10 {
+			value = right(value, 10)
+		}
+		r.add(style, value)
 		lines = append(lines, r.render(w))
 	}
 	if len(cands) == 0 {
@@ -400,6 +404,9 @@ func cardCompactQuota(c *card, spin string) (lipgloss.Style, string) {
 		return dimStyle, "-"
 	case c.q.Error != "":
 		return errStyle, "✗ err"
+	}
+	if n := len(c.q.Accounts); n > 0 {
+		return secondary, remoteCount(n)
 	}
 	if len(c.q.Windows) > 0 {
 		mostUsed := -1.0

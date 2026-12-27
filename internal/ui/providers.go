@@ -283,7 +283,7 @@ func variantNames(cfg *config.Config, name string) []string {
 
 func (p *providersPage) view(a *app, w, h int) string {
 	if len(a.cfg.Names()) == 0 {
-		return dimStyle.Render("n  New command    2  Connections")
+		return dimStyle.Render("n  New command    2  Providers")
 	}
 	names := p.visible(a.cfg)
 	name, _ := p.selected(a.cfg)
@@ -455,7 +455,7 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 		}
 		summary = secondary.Render(label) + muted.Render("   "+truncate(addr, room)+"   "+key)
 		if p.Account != "" && lipgloss.Width(summary)+18 <= width {
-			summary = spread(summary, hints(width, "o connection"), width)
+			summary = spread(summary, hints(width, "o provider"), width)
 		}
 		if c := a.quotas.byKey[keyOf(p, name)]; c != nil && c.read && c.q.Error != "" && !c.q.NoSource {
 			second = quotaTarget(c.p)
@@ -802,6 +802,8 @@ func (o *infoOverlay) view(a *app, w int) string {
 			lines = append(lines, quotaTarget(c.p))
 			if c.q.Error != "" {
 				lines = append(lines, quotaError(c))
+			} else if len(c.q.Accounts) > 0 {
+				lines = append(lines, balanceTable(c.readings(), w))
 			} else {
 				lines = append(lines, planBars(c.q, w))
 			}

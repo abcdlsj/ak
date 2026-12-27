@@ -1,5 +1,5 @@
 // Package ui is ak's TUI: a home page that launches and edits providers, the
-// Connections and Usage pages a key away from it, and inline forms (edits,
+// Providers and Usage pages a key away from it, and inline forms (edits,
 // sign-ins, confirmations, pickers).
 package ui
 
@@ -416,7 +416,21 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return a, nil
 	case quotaReadMsg:
+		p := a.pages[pageAccounts].(*accountsPage)
+		if p.filter.Value() == "" {
+			a.quotas.got(msg)
+			return a, nil
+		}
+		current, ok := p.selected(a)
 		a.quotas.got(msg)
+		if ok {
+			for i, c := range p.visible(a) {
+				if c.key == current.key {
+					p.cursor = i
+					break
+				}
+			}
+		}
 		return a, nil
 	case poolStatsMsg:
 		a.poolStats, a.poolStatsErr = msg.stats.Pools, msg.err
@@ -561,8 +575,8 @@ func (a *app) header(w int) string {
 	var tabs []string
 	for i, p := range a.pages {
 		text := fmt.Sprintf("%d %s", i+1, p.title())
-		if w < 39 {
-			text = []string{"1 Run", "2 Keys", "3 Use"}[i]
+		if w < 38 {
+			text = []string{"1 Run", "2 Providers", "3 Use"}[i]
 		}
 		style := muted
 		if i == a.active {

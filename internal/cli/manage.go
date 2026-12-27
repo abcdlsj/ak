@@ -460,11 +460,11 @@ func newEditCmd() *cobra.Command {
 			}
 			return completeHolders(cmd, args, prefix)
 		},
-		Short: "Edit a command or shared connection",
+		Short: "Edit a command or shared provider",
 		Long: `Change a provider and regenerate its command.
 
   ak edit kimi --model kimi-k3    # change only the given fields
-  ak edit kimi                    # inline editor for a command or connection`,
+  ak edit kimi                    # inline editor for a command or provider`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := readKeyFlag(cmd); err != nil {
@@ -528,7 +528,7 @@ func editInline(cfg *config.Config, d *ui.Draft) error {
 		return err
 	}
 	if _, ok := cfg.Providers[name]; !ok {
-		out.Done(os.Stdout, "saved connection %s", name)
+		out.Done(os.Stdout, "saved provider %s", name)
 		return runSync(cfg, false)
 	}
 	out.Done(os.Stdout, "saved %s (%s)", name, commandOf(cfg, name))

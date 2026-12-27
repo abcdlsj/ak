@@ -96,7 +96,7 @@ func newActionMenuOverlay(a *app, name string) *actionMenuOverlay {
 		},
 	}
 	if p.Account != "" {
-		items = append(items[:1], append([]menuItem{{key: "o", label: "Shared connection", desc: "addresses, key and quota for " + p.Account, action: func(a *app) tea.Cmd { return a.open(newConnectionForm(p.Account)) }}}, items[1:]...)...)
+		items = append(items[:1], append([]menuItem{{key: "o", label: "Shared provider", desc: "addresses, key and quota for " + p.Account, action: func(a *app) tea.Cmd { return a.open(newConnectionForm(p.Account)) }}}, items[1:]...)...)
 	}
 	return &actionMenuOverlay{title: "Actions · " + name, items: items}
 }
@@ -158,7 +158,7 @@ func newCreateIntentOverlay(defaultKind config.Kind) *newIntentOverlay {
 	return &newIntentOverlay{
 		items: []menuItem{
 			{
-				key: "1", label: "API connection", desc: "connect a vendor account or custom endpoint + API key",
+				key: "1", label: "API provider", desc: "connect a vendor account or custom endpoint + API key",
 				action: func(a *app) tea.Cmd {
 					d := NewDraft("")
 					d.Kind = string(defaultKind)

@@ -231,5 +231,11 @@ func planCell(q quota.Quota) string {
 	case q.Error != "":
 		return out.Err("✗ ") + out.Reason(q.Error)
 	}
+	if n := len(q.Accounts); n > 0 {
+		if n == 1 {
+			return "1 account"
+		}
+		return fmt.Sprintf("%d accounts", n)
+	}
 	return out.Or(planText(q))
 }

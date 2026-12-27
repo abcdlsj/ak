@@ -168,26 +168,36 @@ func (b *board) View() string {
 	head := titleStyle.Render("ak quota") + dimStyle.Render("  ·  1 Quota   2 Usage   tab switch")
 	foot := dimStyle.Render("r refresh  ·  ↑/↓ scroll  ·  q quit")
 	cards := b.quotas.shown()
-	if len(cards) == 0 {
-		return appStyle.Render(head + "\n\n" + dimStyle.Render("Nothing with a balance to show. Sign in with `ak login <vendor>`.") + "\n\n" + foot)
-	}
-	perRow := max(1, (w-appStyle.GetHorizontalPadding()+1)/(cardWidth+1))
-	var rows []string
-	for i := 0; i < len(cards); i += perRow {
-		var line []string
-		for _, c := range cards[i:min(i+perRow, len(cards))] {
-			line = append(line, c.view(b.spinner.View()), " ")
+	width := max(1, w-appStyle.GetHorizontalPadding())
+	var body string
+	switch {
+	case len(cards) == 0:
+		body = muted.Render(truncate("No balances · ak login <vendor>", width))
+	case width < cardWidth:
+		// A card cannot wrap across terminal lines without breaking the chart.
+		body = balanceTable(cards, width)
+	default:
+		perRow := (width + 1) / (cardWidth + 1)
+		var rows []string
+		for i := 0; i < len(cards); i += perRow {
+			var line []string
+			for _, c := range cards[i:min(i+perRow, len(cards))] {
+				if len(line) > 0 {
+					line = append(line, " ")
+				}
+				line = append(line, c.view(b.spinner.View()))
+			}
+			rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, line...))
 		}
-		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, line...))
+		body = strings.Join(rows, "\n")
 	}
-	body := strings.Join(rows, "\n")
 	lines := strings.Split(body, "\n")
 	if h := b.height - 6; h > 0 && len(lines) > h {
 		b.scroll = min(b.scroll, len(lines)-h)
 		foot = dimStyle.Render(fmt.Sprintf("r refresh  ·  ↑/↓ / pgup/pgdn scroll (%d-%d/%d)  ·  q quit", b.scroll+1, b.scroll+h, len(lines)))
 		lines = lines[b.scroll : b.scroll+h]
 	}
-	return appStyle.Render(head + "\n\n" + strings.Join(lines, "\n") + "\n\n" + foot)
+	return appStyle.Render(truncate(head, width) + "\n\n" + strings.Join(lines, "\n") + "\n\n" + truncate(foot, width))
 }
 
 // inner is the text width inside a card.
@@ -200,8 +210,10 @@ var cardStyle = lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeg
 func (c *card) view(spin string) string {
 	hue := lipgloss.NewStyle().Foreground(c.hue)
 	var s strings.Builder
-	s.WriteString(spread(hue.Bold(true).Render("■ ")+lipgloss.NewStyle().Bold(true).Render(c.title), c.freshness(spin), inner) + "\n")
-	s.WriteString(dimStyle.Render(truncate(c.sub, inner)) + "\n")
+	fresh := c.freshness(spin)
+	title := truncate(singleLine(c.title), inner-3-lipgloss.Width(fresh))
+	s.WriteString(spread(hue.Bold(true).Render("■ ")+lipgloss.NewStyle().Bold(true).Render(title), fresh, inner) + "\n")
+	s.WriteString(dimStyle.Render(truncate(singleLine(c.sub), inner)) + "\n")
 
 	switch q := c.q; {
 	case !c.read:
@@ -254,7 +266,7 @@ func window(w quota.Window, hue lipgloss.AdaptiveColor) string {
 	}
 	var s strings.Builder
 	for i := range num {
-		s.WriteString(spread(left[i], num[i]+pctMark(i, on), inner) + "\n")
+		s.WriteString(boardValue(left[i], num[i]+pctMark(i, on)) + "\n")
 	}
 	s.WriteString(ticks(leftPct/100, inner, on, lipgloss.NewStyle().Foreground(lineColor)) + "\n")
 	return s.String()
@@ -275,7 +287,7 @@ func balance(q quota.Quota, hue lipgloss.AdaptiveColor) string {
 	left := [pixelRows]string{lipgloss.NewStyle().Bold(true).Render("Balance"), dimStyle.Render(q.Currency), ""}
 	var s strings.Builder
 	for i := range num {
-		s.WriteString(spread(left[i], num[i], inner) + "\n")
+		s.WriteString(boardValue(left[i], num[i]) + "\n")
 	}
 	if q.Limit != nil && *q.Limit > 0 {
 		s.WriteString(ticks(min(1, max(0, *q.Balance / *q.Limit)), inner, style, lipgloss.NewStyle().Foreground(lineColor)) + "\n")
@@ -336,4 +348,8 @@ func spread(left, right string, width int) string {
 // wrap breaks s into lines of at most width cells.
 func wrap(s string, width int) string {
 	return lipgloss.NewStyle().Width(width).Render(s)
+}
+
+func boardValue(label, value string) string {
+	return spread(truncate(label, inner-lipgloss.Width(value)-1), value, inner)
 }

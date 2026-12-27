@@ -78,15 +78,16 @@ func poolFlow(a *app, name string, width int) string {
 	for _, m := range ps.Members {
 		labelW = max(labelW, lipgloss.Width(m.Name))
 	}
-	const tailW = 24
-	plotW := max(width-labelW-tailW-4, 8)
+	labelW = min(labelW, max(5, width/3))
+	tailW := min(24, max(6, width-labelW-13))
+	plotW := max(1, width-labelW-tailW-5)
 
 	var b strings.Builder
 	b.WriteString(section(fmt.Sprintf("flow · req/min · last %dm", n), width))
 	b.WriteString("\n")
 	row := func(label string, series []int64, tail string, style lipgloss.Style) {
-		b.WriteString(style.Render(fmt.Sprintf("  %-*s ", labelW, label)))
-		b.WriteString(barStyle.Render(sparkline(series, peak, plotW)))
+		b.WriteString(style.Render("  " + pad(truncate(label, labelW), labelW) + " "))
+		b.WriteString(barStyle.Render(pad(sparkline(series, peak, plotW), plotW)))
 		b.WriteString("  " + dimStyle.Render(truncate(tail, tailW)))
 		b.WriteString("\n")
 	}
