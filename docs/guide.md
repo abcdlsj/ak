@@ -85,7 +85,9 @@ back to the default. A short list scrolls in place. Press `q` to leave.
 | `3` Usage | `←` / `→` change the range. `enter` shows a command's models and `esc` returns to the list. |
 
 Use `tab` to switch views and `?` for shortcuts. The launcher reads balances
-as it opens. `r` refreshes them. A live model check runs only on `c`.
+as it opens. Launch shows the period with the least remaining allowance and
+its reset time. A zero balance takes priority. Connections and `ak quota`
+show the other periods side by side where space permits. `r` refreshes them. A live model check runs only on `c`.
 Run `ak board` separately for the full quota and usage charts.
 
 ### Editing a command or a shared connection

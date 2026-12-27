@@ -140,8 +140,9 @@ environment and output:
 quota_cmd = "my-balance-check --json"
 ```
 
-In a terminal, `ak quota` shows one row per balance, with the tightest
-window first. Piped output keeps the detailed table. `--json` preserves the
+In a terminal, `ak quota` aligns matching periods in columns, one row per
+balance. A narrow terminal shows the tightest window first when the columns
+do not fit. Piped output keeps the detailed table. `--json` preserves the
 structured readings. `ak board` (also `ak quota board`) opens the full chart
 view. Use `tab` to swap between the quota cards and historical usage, `r`
 to refresh and `q` to quit.

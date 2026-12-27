@@ -186,24 +186,23 @@ func singleLine(s string) string { return strings.Join(strings.Fields(ansi.Strip
 // InlineQuota formats terminal CLI output with the launcher's one-line readings.
 func InlineQuota(results []quota.Quota, width int) string {
 	width = max(1, width-1)
-	nw := len("Connection") + 2
-	var entries []quota.Quota
+	var cards []*card
+	add := func(q quota.Quota) { cards = append(cards, &card{title: singleLine(q.Provider), q: q, read: true}) }
 	for _, q := range results {
-		if len(q.Accounts) > 0 {
-			entries = append(entries, q.Accounts...)
+		if len(q.Accounts) == 0 {
+			add(q)
 		} else {
-			entries = append(entries, q)
+			for _, child := range q.Accounts {
+				add(child)
+			}
 		}
 	}
-	for _, q := range entries {
-		nw = max(nw, lipgloss.Width(singleLine(q.Provider))+2)
-	}
-	nw = min(nw, max(8, width/3))
-	var lines []string
-	lines = append(lines, truncate(headStyle.Render(pad(truncate("Connection", nw-1), nw)+"Quota left / reset"), width))
-	for _, q := range entries {
-		style, text := quotaLine(&card{q: q, read: true}, "", width-nw)
-		lines = append(lines, truncate(pad(truncate(singleLine(q.Provider), nw-1), nw)+style.Render(text), width))
+	layout := balanceLayout(width, cards)
+	lines := []string{truncate(layout.heading(), width)}
+	for _, c := range cards {
+		r := &row{}
+		layout.render(r, c, "")
+		lines = append(lines, strings.TrimRight(r.render(width), " "))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -255,5 +254,5 @@ func quotaLine(c *card, spin string, w int) (lipgloss.Style, string) {
 	if c.reading {
 		parts = append(parts, spin)
 	}
-	return lipgloss.NewStyle().Foreground(usedColor(used, okColor)), strings.Join(parts, "   ")
+	return allowanceStyle(100 - used), strings.Join(parts, "   ")
 }

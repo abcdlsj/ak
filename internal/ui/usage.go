@@ -319,22 +319,41 @@ func (p *usagePage) view(a *app, w, h int) string {
 		return a.spinner.View() + "  Reading session logs…"
 	}
 	sum := usage.Summarize(a.usage.rows, a.cfg, p.filter())
-	title := usageRanges[p.rng].label
+	title := "Command"
 	if p.provider != "" {
-		title += "  /  " + p.provider
+		title = "Model  /  " + p.provider
 	}
-	head := titleStyle.Render(title) + fmt.Sprintf("   %s tokens   %d requests", humanize(sum.TotalTokens), sum.Requests)
-	if sum.TotalCost > 0 {
-		head += "   $" + humanizeMoney(sum.TotalCost)
+	width := min(w-2, 78)
+	moneyW := 0
+	if width >= 34 && sum.TotalCost > 0 {
+		moneyW = 14
+	}
+	shareW := 0
+	if width-moneyW >= 45 {
+		shareW = 12
+	}
+	nw := max(7, width-moneyW-shareW-11)
+	if w < 56 {
+		title += "  ·  " + usageRanges[p.rng].label
+	}
+	head := "  " + muted.Render(left(title, nw)+right("Tokens", 11)+right("Share", shareW)+right("Est. cost", moneyW))
+	if sum.TotalTokens == 0 {
+		head = "  " + muted.Render("Activity   "+usageRanges[p.rng].label)
 	}
 	var rows []string
 	add := func(name string, tokens int64, cost float64) {
-		amount := fmt.Sprintf("  %9s", humanize(tokens))
-		if cost > 0 {
-			amount += fmt.Sprintf("   $%s", humanizeMoney(cost))
+		amount := right(humanize(tokens), 11)
+		if shareW > 0 && sum.TotalTokens > 0 {
+			amount += right(fmt.Sprintf("%.1f%%", 100*float64(tokens)/float64(sum.TotalTokens)), shareW)
 		}
-		nw := clamp(w-24, 8, 32)
-		rows = append(rows, pad(truncate(name, nw), nw)+amount)
+		if moneyW > 0 {
+			value := "—"
+			if cost > 0 {
+				value = "$" + humanizeMoney(cost)
+			}
+			amount += right(value, moneyW)
+		}
+		rows = append(rows, left(singleLine(name), nw)+amount)
 	}
 	if p.provider == "" {
 		for _, r := range sum.ByProvider {
@@ -351,15 +370,33 @@ func (p *usagePage) view(a *app, w, h int) string {
 		}
 	}
 	if len(rows) == 0 {
-		return head + "\n" + dimStyle.Render("No activity in this range")
+		return "  " + muted.Render("No activity in this range")
 	}
 	p.cursor = clamp(p.cursor, 0, len(rows)-1)
+	summary := ""
+	if h >= 5 && sum.TotalTokens > 0 {
+		summary = fmt.Sprintf("  %s tokens   %d requests", humanize(sum.TotalTokens), sum.Requests)
+		if sum.TotalCost > 0 {
+			summary += "   $" + humanizeMoney(sum.TotalCost) + " estimated"
+		}
+		h -= 2
+	}
 	first, end := windowRows(len(rows), p.cursor, h-1)
-	lines := []string{head}
+	var lines []string
+	if h >= 2 {
+		lines = append(lines, head)
+	}
 	for i := first; i < end; i++ {
 		r := selectedRow(i == p.cursor)
-		r.add(rowStyle, rows[i])
+		style := rowStyle
+		if r.picked {
+			style = focus
+		}
+		r.add(style, rows[i])
 		lines = append(lines, r.render(w))
+	}
+	if summary != "" {
+		lines = append(lines, "", secondary.Render(summary))
 	}
 	return strings.Join(lines, "\n")
 }

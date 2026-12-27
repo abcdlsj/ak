@@ -10,6 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // A connection is selectable even when it has no quota source. In particular,
@@ -33,7 +34,7 @@ func (p *accountsPage) help() []string {
 	if p.filtering {
 		return []string{"enter keep", "esc clear"}
 	}
-	return []string{"enter edit", "/ find", "r refresh", "a sign in", "n new command", "l renew"}
+	return []string{"enter edit", "/ find", "r refresh", "a sign in", "n new"}
 }
 func (p *accountsPage) shown(a *app) tea.Cmd {
 	if !a.quotas.started {
@@ -179,15 +180,12 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 
 func (p *accountsPage) view(a *app, w, h int) string {
 	cards := p.visible(a)
-	nw := len("Connection") + 2
-	for _, c := range cards {
-		nw = max(nw, lipgloss.Width(c.title)+2)
-	}
-	nw = min(nw, max(w/3, 8))
-	header := headStyle.Render("  " + pad(truncate("Connection", nw-1), nw) + "Quota left / reset")
+	layout := balanceLayout(w-2, cards)
+	header := "  " + layout.heading()
+
 	if p.filtering || p.filter.Value() != "" {
-		p.filter.Width = max(1, w-4)
-		header = p.filter.View()
+		p.filter.Width = max(1, w-5)
+		header = "  " + p.filter.View()
 	}
 	if len(cards) == 0 {
 		return header + "\n" + dimStyle.Render("No connections · a sign in · n new")
@@ -196,14 +194,15 @@ func (p *accountsPage) view(a *app, w, h int) string {
 	var lines []string
 	if h > 2 || p.filtering {
 		lines = append(lines, header)
+		if h >= 4 && (p.filtering || p.filter.Value() != "") {
+			lines = append(lines, "  "+layout.heading())
+		}
 	}
 	detail := clamp(h-len(lines)-2, 0, 2)
 	first, end := windowRows(len(cards), p.cursor, h-len(lines)-detail)
 	for i := first; i < end; i++ {
 		r := selectedRow(i == p.cursor)
-		v := cards[i]
-		r.add(rowStyle, pad(truncate(v.title, nw-1), nw))
-		r.add(quotaLine(v, a.spinner.View(), w-2-nw))
+		layout.render(r, cards[i], a.spinner.View())
 		lines = append(lines, r.render(w))
 	}
 	if detail > 0 {
@@ -215,10 +214,20 @@ func (p *accountsPage) view(a *app, w, h int) string {
 		if pr.UsesEngineLogin() {
 			label = authSummary(a.cfg, pr)
 		}
-		lines = append(lines, label+"   "+dimStyle.Render(usedBy(a.cfg, c)))
-	}
-	if detail > 1 {
-		lines = append(lines, quotaTarget(c.p))
+
+		info := "  " + secondary.Render(usedBy(a.cfg, c)) + "   " + muted.Render(label)
+		target := strings.TrimSpace(ansi.Strip(quotaTarget(c.p)))
+		if lipgloss.Width(info+target)+4 <= w {
+			info = spread(info, muted.Render(target), w)
+			target = ""
+		}
+		if detail > 1 {
+			if target != "" {
+				target = "  " + muted.Render(target)
+			}
+			lines = append(lines, target)
+		}
+		lines = append(lines, info)
 	}
 	return strings.Join(lines, "\n")
 }

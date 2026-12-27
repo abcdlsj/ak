@@ -7,7 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +26,7 @@ import (
 	"github.com/charmbracelet/bubbles/spinner"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/muesli/termenv"
 )
 
 // Selection is what the user chose to launch.
@@ -528,10 +529,17 @@ func (a *app) View() string {
 		lines = strings.Split(a.overlay.view(a, w), "\n")
 	} else {
 		page := a.pages[a.active]
-		body := page.view(a, w, a.bodyHeight())
+		gap := 0
+		if h >= 12 {
+			gap = 1
+		}
+		body := page.view(a, w, a.bodyHeight()-gap)
 		lines = append(lines, a.header(w))
+		if gap > 0 {
+			lines = append(lines, "")
+		}
 		lines = append(lines, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
-		lines = append(lines[:min(h-1, len(lines))], hints(w, append(page.help(), "? help", "q quit")...))
+		lines = append(lines[:min(h-1, len(lines))], "  "+hints(w-2, append(page.help(), "? help", "q quit")...))
 	}
 	if a.flash.text != "" && (a.overlay == nil || a.flash.err) {
 		style := okStyle
@@ -550,29 +558,44 @@ func (a *app) View() string {
 }
 
 func (a *app) header(w int) string {
-	parts := []string{titleStyle.Render("ak")}
-	for i, page := range a.pages {
-		label := fmt.Sprintf("%d %s", i+1, page.title())
+	var tabs []string
+	for i, p := range a.pages {
+		text := fmt.Sprintf("%d %s", i+1, p.title())
 		if w < 39 {
-			label = []string{"1 Run", "2 Keys", "3 Use"}[i]
+			text = []string{"1 Run", "2 Keys", "3 Use"}[i]
 		}
+		style := muted
 		if i == a.active {
-			label = lipgloss.NewStyle().Bold(true).Underline(true).Render(label)
-		} else {
-			label = dimStyle.Render(label)
+			style = focus
+			if lipgloss.ColorProfile() == termenv.Ascii {
+				text = "[" + text + "]"
+			}
 		}
-		parts = append(parts, label)
+		tabs = append(tabs, style.Render(text))
 	}
-	line := strings.Join(parts, "   ")
-	if room := w - lipgloss.Width(line) - 3; room >= 16 {
-		right := "ak board ↗"
-		if a.active == pageHome && a.wd != "" && shortHome(a.wd) != "~" {
-			right = shortHome(a.wd)
-		}
-		if lipgloss.Width(right) > room {
-			right = "…/" + filepath.Base(a.wd)
-		}
-		line = spread(line, dimStyle.Render(truncate(right, room)), w)
+	gap := "    "
+	if w < 41 {
+		gap = "  "
 	}
-	return line
+	title := "  " + strings.Join(tabs, gap)
+	var context string
+	switch a.active {
+	case pageHome:
+		p := a.home()
+		engine := "All engines"
+		if k := p.activeEngine(); k != "" {
+			engine = k.CommandName()
+		}
+		n := len(p.visible(a.cfg))
+		context = fmt.Sprintf("← %s →    %d/%d", engine, min(p.cursor+1, n), n)
+	case pageAccounts:
+		context = "ak board"
+	case pageUsage:
+		p := a.pages[pageUsage].(*usagePage)
+		context = "← " + usageRanges[p.rng].label + " →"
+	}
+	if lipgloss.Width(title+context)+3 <= w {
+		return spread(title, muted.Render(context), w)
+	}
+	return title
 }

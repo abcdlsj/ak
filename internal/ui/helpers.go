@@ -64,7 +64,7 @@ type row struct {
 
 func (r *row) add(s lipgloss.Style, text string) {
 	if r.picked {
-		s = s.Background(pickColor).Bold(true)
+		s = s.Background(pickColor)
 	}
 	r.b.WriteString(s.Render(text))
 }
@@ -83,7 +83,7 @@ func hints(w int, items ...string) string {
 	var line string
 	for _, item := range items {
 		key, desc, _ := strings.Cut(item, " ")
-		part := badgeStyle.Render(key) + dimStyle.Render(" "+desc)
+		part := secondary.Render(key) + muted.Render(" "+desc)
 		if line != "" {
 			part = "   " + part
 		}
@@ -107,6 +107,6 @@ func selectedRow(selected bool) *row {
 	if selected {
 		marker = "› "
 	}
-	r.add(badgeStyle, marker)
+	r.add(focus, marker)
 	return r
 }

@@ -20,6 +20,7 @@ import (
 // A field holds only a proposed replacement. A saved key never goes into
 // textinput, clipboard handling, a placeholder, or a validation message.
 type editField struct {
+	group                 string
 	label, fallback, hint string
 	value                 *string
 	secret                bool
@@ -27,6 +28,7 @@ type editField struct {
 	choices               []string
 }
 type editor struct {
+	group  string
 	fields []editField
 	cursor int
 	input  textinput.Model
@@ -35,10 +37,10 @@ type editor struct {
 }
 
 func (e *editor) add(label string, v *string, fallback, hint string, choices ...string) {
-	e.fields = append(e.fields, editField{label: label, value: v, fallback: fallback, hint: hint, choices: choices})
+	e.fields = append(e.fields, editField{group: e.group, label: label, value: v, fallback: fallback, hint: hint, choices: choices})
 }
 func (e *editor) key(label string, v *string, current, ref, hint string) {
-	e.fields = append(e.fields, editField{label: label, value: v, current: current, ref: ref, secret: true, hint: hint})
+	e.fields = append(e.fields, editField{group: e.group, label: label, value: v, current: current, ref: ref, secret: true, hint: hint})
 }
 func (e *editor) hide() { e.reveal = false; e.offset = 0 }
 func (e *editor) focus(i int) tea.Cmd {
@@ -97,87 +99,148 @@ func (e *editor) update(msg tea.Msg) tea.Cmd {
 	*f.value = e.input.Value()
 	return cmd
 }
-func (e *editor) lines(w, limit int) []string {
-	nw := 0
-	for _, f := range e.fields {
-		nw = max(nw, lipgloss.Width(f.label)+2)
+
+// Section labels live in a gutter on wide terminals. The full field label
+// also works on its own when the gutter would crowd the value.
+func (f editField) caption(wide bool) string {
+	if !wide {
+		return f.label
 	}
-	nw = min(nw, max(9, w/3), 25)
+	switch f.group {
+	case "Defaults":
+		return strings.TrimSuffix(f.label, " default")
+	case "Quota":
+		switch f.label {
+		case "Quota source":
+			return "Source"
+		case "Quota base":
+			return "Base URL"
+		case "Quota key":
+			return "Key"
+		case "Quota command":
+			return "Command"
+		}
+	}
+	return f.label
+}
+func (e *editor) lines(w, limit int) []string {
+	groupW := 0
+	if w >= 65 && e.group != "" {
+		groupW = 13
+	}
+	nw := 0
+	breaks := 0
+	for i, f := range e.fields {
+		nw = max(nw, lipgloss.Width(f.caption(groupW > 0))+3)
+		if i > 0 && f.group != e.fields[i-1].group {
+			breaks++
+		}
+	}
+	nw = min(nw, max(10, w/3), 25)
 	first, end := windowRows(len(e.fields), e.cursor, limit)
+	gaps := len(e.fields)+breaks <= limit
 	var lines []string
 	for i := first; i < end; i++ {
 		f := e.fields[i]
-		r := selectedRow(e.cursor == i)
-		r.add(rowStyle, pad(truncate(f.label, nw-1), nw))
+		group := ""
+		if i == first || f.group != e.fields[i-1].group {
+			group = f.group
+			if i > first && gaps {
+				lines = append(lines, "")
+			}
+		}
+		prefix := ""
+		if groupW != 0 {
+			prefix = "  " + muted.Render(left(group, groupW-2))
+		}
+		marker := "  "
+		labelStyle := secondary
+		if i == e.cursor {
+			marker = focus.Render("› ")
+			labelStyle = focus
+		}
+		label := labelStyle.Render(left(f.caption(groupW > 0), nw))
 		v := *f.value
 		placeholder := f.fallback
 		if f.secret {
 			placeholder = cmp.Or(f.fallback, "paste key")
 			if f.current != "" {
-				placeholder = maskKey(f.current) + "  ·  unchanged"
+				placeholder = maskKey(f.current)
 			}
 			if f.ref != "" {
-				placeholder = refLabel(f.ref) + "  ·  unchanged"
+				placeholder = refLabel(f.ref)
 			}
 			if v != "" {
-				v = "••••  ·  replacement"
+				v = "••••  replacement"
 			}
 		}
+		var value string
 		switch {
-		case r.picked && f.secret && e.reveal:
+		case i == e.cursor && f.secret && e.reveal:
 			raw := []rune(cmp.Or(*f.value, f.current))
-			r.add(warnStyle, string(raw[min(e.offset, len(raw)):]))
-		case r.picked:
-			e.input.Width = max(1, w-nw-4)
+			value = warnStyle.Render(string(raw[min(e.offset, len(raw)):]))
+		case i == e.cursor:
+			e.input.Width = max(1, w-groupW-nw-4)
 			e.input.SetCursor(e.input.Position())
 			e.input.Placeholder = truncate(placeholder, e.input.Width)
-			// Nested textinput ANSI resets would split the selected background.
-			r.picked = false
-			r.add(rowStyle, e.input.View())
+			value = e.input.View()
 		case v == "":
-			r.add(dimStyle, cmp.Or(placeholder, "—"))
+			style := muted
+			if f.secret && f.current != "" {
+				style = rowStyle
+			}
+			value = style.Render(cmp.Or(placeholder, "—"))
 		default:
-			r.add(rowStyle, v)
+			value = v
 		}
-		lines = append(lines, r.render(w))
+		lines = append(lines, truncate(prefix+marker+label+value, w))
 	}
 	return lines
 }
 func (e *editor) view(a *app, w int, title, scope, extra string) string {
 	f := e.fields[e.cursor]
-	keys := []string{"ctrl+s save", "esc cancel", "↑↓ move", "ctrl+u clear"}
+	keys := []string{"ctrl+s save", "esc cancel", "↑↓ move"}
 	if len(f.choices) > 0 {
-		keys = append([]string{"←→ choose"}, keys...)
+		keys = append(keys, "←→ choose")
 	}
 	if f.secret && (f.ref == "" || *f.value != "") {
 		toggle := "ctrl+r reveal"
 		if e.reveal {
 			toggle = "ctrl+r hide"
-			keys = append([]string{"←→ scroll"}, keys...)
+			keys = append(keys, "←→ scroll")
 		}
 		keys = append([]string{toggle}, keys...)
-	}
-	h := a.lineBudget()
-	lines := []string{titleStyle.Render(title) + dimStyle.Render("  "+scope)}
-	hint := f.hint
-	if e.reveal {
-		hint = "Visible in this terminal · move away to hide"
+	} else {
+		keys = append(keys, "ctrl+u clear")
 	}
 	if extra != "" {
 		keys = append(keys, extra)
 	}
-	if h < 4 {
-		hint = ""
+	h := a.lineBudget()
+	head := "  " + focus.Render(title)
+	if room := w - lipgloss.Width(head) - 4; room >= 10 && scope != "" {
+		head = spread(head, muted.Render(truncate(scope, room)), w)
 	}
+	hint := f.hint
+
+	if e.reveal {
+		hint = "Visible in this terminal · move away to hide"
+	}
+	showHint := h >= 5
 	budget := h - 2
-	if hint != "" {
+	if showHint {
 		budget--
 	}
-	lines = append(lines, e.lines(w, budget)...)
-	if hint != "" {
-		lines = append(lines, dimStyle.Render(truncate(hint, w)))
+	items := e.lines(w, budget)
+	lines := []string{head}
+	if len(items) < budget {
+		lines = append(lines, "")
 	}
-	return strings.Join(append(lines, hints(w, keys...)), "\n")
+	lines = append(lines, items...)
+	if showHint {
+		lines = append(lines, "  "+muted.Render(truncate(hint, w-2)))
+	}
+	return strings.Join(append(lines, "  "+hints(w-2, keys...)), "\n")
 }
 
 // One command and its connection share the editor, but save to their own
@@ -221,7 +284,8 @@ func (o *formOverlay) connectionFields(cfg *config.Config) {
 	o.account = acc
 	v, _ := vendor.Lookup(acc.Vendor)
 	o.scope = strings.Join(cfg.UsersOf(n), ", ")
-	o.key("API key", &o.newKey, acc.APIKey, acc.APIKeyRef, "Shared by "+cmp.Or(o.scope, n)+" · blank keeps current key")
+	o.group = "Launch"
+	o.key("API key", &o.newKey, acc.APIKey, acc.APIKeyRef, "Leave blank to keep the current key")
 	o.overrides = map[string]*string{}
 	for _, name := range cfg.UsersOf(n) {
 		base := cfg.Stored(cfg.Providers[name]).BaseURL
@@ -231,6 +295,7 @@ func (o *formOverlay) connectionFields(cfg *config.Config) {
 		o.overrides[name] = &base
 		o.add(name, &base, "use shared endpoint", "Override for "+name+" only · ctrl+u restores inheritance")
 	}
+	o.group = "Defaults"
 	o.endpoints = map[string]*string{}
 	for _, protocol := range v.EndpointProtocols() {
 		ep, _ := v.EndpointFor(protocol)
@@ -245,21 +310,24 @@ func (o *formOverlay) connectionFields(cfg *config.Config) {
 		label := cmp.Or(strings.Join(engines, "/"), protocol)
 		o.add(label+" default", &base, ep.BaseURL, "Shared "+protocol+" default · individual overrides above take priority")
 	}
+	o.add("Plan model", &o.account.Model, "vendor preset", "Default for commands without their own model")
+	o.group = "Quota"
 	o.add("Quota source", &o.account.Quota, cmp.Or(v.Quota, "auto"), "← → source · blank follows preset · off disables", append([]string{"", "off"}, quota.Sources()...)...)
 	qp, _ := cfg.AccountProvider(n)
 	o.add("Quota base", &o.account.QuotaBaseURL, qp.BaseURL, "Base for relative quota requests")
 	o.key("Quota key", &o.quotaKey, acc.QuotaKey, "", "Billing only · blank keeps current · type - to use API key")
 	o.fields[len(o.fields)-1].fallback = "same as API key"
-	o.add("Plan model", &o.account.Model, "preset", "Default for commands without their own model")
+
 }
 
 func (o *formOverlay) commandFields(cfg *config.Config) {
 	d := o.draft
 	kind := config.Kind(d.Kind)
 	full := cfg.Providers[d.Orig()]
+	o.group = "Launch"
 	o.scope = kind.CommandName()
 	if d.Account != "" && !d.IsNew() {
-		o.scope += "  ·  " + d.Account + "  ·  ctrl+o shared settings"
+		o.scope += "   /   " + d.Account
 	}
 	if d.IsNew() {
 		o.add("Name", &d.Name, core.SuggestName(cfg, d.Provider()), "Command after ak · blank uses suggested name")
@@ -281,11 +349,13 @@ func (o *formOverlay) commandFields(cfg *config.Config) {
 		}
 	}
 	o.add("Model", &d.Model, cmp.Or(cfg.Accounts[d.Account].Model, d.defaults.Model, "engine default"), "Blank uses the default model")
+	o.group = "Identity"
 	if !d.IsNew() {
 		o.add("Name", &d.Name, "", "Renames this command")
 	}
 	o.add("Display name", &d.Display, "optional", "")
 	if !d.Native && d.Account == "" {
+		o.group = "Quota"
 		o.add("Quota source", &d.Quota, "auto", "← → source · off disables", append([]string{"", "off"}, quota.Sources()...)...)
 		// A script may contain a literal credential. Show only its presence.
 		if d.QuotaCmd == "" {
@@ -295,6 +365,7 @@ func (o *formOverlay) commandFields(cfg *config.Config) {
 			o.add("Quota command", &o.replacementCommand, "configured · unchanged", "Replace script, or type - to clear")
 		}
 	}
+	o.group = "Engine"
 	switch kind {
 	case config.KindClaude:
 		o.add("Opus", &d.Opus, d.defaults.Opus, "")
@@ -460,7 +531,7 @@ func (o *formOverlay) view(a *app, w int) string {
 		return o.pickView(a, w)
 	}
 	if o.connection != "" {
-		title := "Connection  " + o.connection
+		title := "Connection  /  " + o.connection
 		current := o.fields[o.cursor]
 		if strings.HasPrefix(current.label, "Quota ") {
 			qp, _ := a.cfg.AccountProvider(o.connection)
@@ -474,11 +545,15 @@ func (o *formOverlay) view(a *app, w int) string {
 		return o.editor.view(a, w, title, o.scope, "")
 	}
 	d := o.draft
-	title := "Edit  " + d.Orig()
+	title := "Command  /  " + d.Orig()
 	if d.IsNew() {
 		title = "New command"
 	}
-	return o.editor.view(a, w, title, o.scope, "")
+	extra := ""
+	if !d.IsNew() && d.Account != "" {
+		extra = "ctrl+o connection"
+	}
+	return o.editor.view(a, w, title, o.scope, extra)
 }
 
 // A new command picks its engine horizontally, its connection vertically.

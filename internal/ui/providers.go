@@ -47,7 +47,7 @@ func (p *providersPage) help() []string {
 	if p.filtering {
 		return []string{"enter keep filter", "esc clear"}
 	}
-	return []string{"enter run", "e edit", "/ find", "n new", "x more", "r refresh"}
+	return []string{"enter run", "e edit", "/ find", "n new", "x more"}
 }
 
 func (p *providersPage) activeEngine() config.Kind {
@@ -286,49 +286,23 @@ func (p *providersPage) view(a *app, w, h int) string {
 		return dimStyle.Render("n  New command    2  Connections")
 	}
 	names := p.visible(a.cfg)
-	engine := "All"
-	if k := p.activeEngine(); k != "" {
-		engine = k.CommandName()
+	name, _ := p.selected(a.cfg)
+	nw := 12
+	for _, n := range names {
+		nw = max(nw, lipgloss.Width(n)+3)
 	}
-	filter := dimStyle.Render(fmt.Sprintf("← %s →  %d/%d", engine, min(p.cursor+1, len(names)), len(names)))
+	cols := launchLayout(w, nw)
+	head := cols.labels()
 	if p.filtering || p.filter.Value() != "" {
-		p.filter.Width = max(w-5, 2)
-		filter = p.filter.View()
+		p.filter.Width = max(1, w-5)
+		head = "  " + p.filter.View()
 	}
 	if len(names) == 0 {
-		return filter + "\n" + dimStyle.Render("No matches · esc clears filter")
-	}
-	name, _ := p.selected(a.cfg)
-	nw := len("Command") + 2
-	modelWidth := len("Model") + 2
-	for _, n := range names {
-		nw = max(nw, lipgloss.Width(n)+2)
-		modelWidth = max(modelWidth, lipgloss.Width(modelCell(a, n))+2)
-	}
-	nw = min(nw, max(w/3, 9))
-	ew := 9
-	if w < 40 {
-		ew = 0
-	}
-	mw := clamp(w-nw-ew-32, 0, min(modelWidth, 30))
-	if mw < 7 {
-		mw = 0
-	}
-	col := func(s string, n int) string {
-		if n == 0 {
-			return ""
-		}
-		return pad(truncate(s, n-2), n)
-	}
-	header := headStyle.Render("  " + col("Command", nw) + col("Engine", ew) + col("Model", mw) + "Quota left")
-	if p.filtering || p.filter.Value() != "" {
-		header = filter
-	} else if w > 56 {
-		header = spread(header, filter, w)
+		return head + "\n  " + muted.Render("No matches · esc clears filter")
 	}
 	var lines []string
 	if h > 2 || p.filtering {
-		lines = append(lines, header)
+		lines = append(lines, head)
 	}
 	detailH := clamp(h-len(lines)-2, 0, 2)
 	first, end := windowRows(len(names), p.cursor, h-len(lines)-detailH)
@@ -337,25 +311,43 @@ func (p *providersPage) view(a *app, w, h int) string {
 		pr := a.cfg.Providers[n]
 		r := selectedRow(i == p.cursor)
 		style := rowStyle
+		if r.picked {
+			style = focus
+		}
 		if st, ok := a.statuses[n]; ok && (st.NoEngine || st.NoKey || st.NeedsLogin) {
 			style = warnStyle
 		}
-		r.add(style, col(n, nw))
+		r.add(style, left(n, cols.name))
 		engine := pr.Kind.CommandName()
 		if pr.IsPool() {
 			engine = "pool"
 		}
-		r.add(dimStyle, col(engine, ew))
-		r.add(rowStyle, col(dash(modelCell(a, n)), mw))
+		r.add(muted, left(engine, cols.engine))
+		model := modelCell(a, n)
+		if lipgloss.Width(model)+2 > cols.model && cols.model > 0 {
+			if prefix, suffix, ok := strings.Cut(model, "/"); ok && strings.HasPrefix(suffix, prefix+"-") {
+				model = suffix
+			}
+		}
+		r.add(secondary, left(dash(model), cols.model))
 		if pr.IsPool() {
-			r.add(poolQuotaCell(a, n))
+			st, s := poolQuotaCell(a, n)
+			r.add(st, right(s, cols.numberWidth()))
 		} else {
-			r.add(quotaLine(a.quotas.byKey[keyOf(pr, n)], a.spinner.View(), w-2-nw-ew-mw))
+			cols.reading(r, a.quotas.byKey[keyOf(pr, n)], a.spinner.View())
 		}
 		lines = append(lines, r.render(w))
 	}
 	if detailH > 0 {
-		lines = append(lines, detailPanel(a, name, w, detailH))
+		detail := detailPanel(a, name, w-2, detailH)
+		if detailH >= 2 && !strings.Contains(detail, "\n") && cols.model == 0 {
+			pr := a.cfg.Providers[name]
+			detail = secondary.Render(pr.Kind.CommandName()+"   "+modelCell(a, name)) + "\n" + detail
+		}
+		if detailH == 2 && !strings.Contains(detail, "\n") {
+			lines = append(lines, "")
+		}
+		lines = append(lines, "  "+strings.ReplaceAll(detail, "\n", "\n  "))
 	}
 	return strings.Join(lines, "\n")
 }
@@ -456,14 +448,19 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 			label = p.Account
 		}
 		key := keySummary(p)
-		room := width - lipgloss.Width(label) - lipgloss.Width(key) - 4
-		summary = badgeStyle.Render(label) + "  " + truncate(safeAddress(p.BaseURL), room) + "  " + key
-		if p.Account != "" {
-			summary += "    " + hints(width, "o shared settings")
+		room := width - lipgloss.Width(label) - lipgloss.Width(key) - 6
+		addr := safeAddress(p.BaseURL)
+		if lipgloss.Width(addr) > room {
+			addr = strings.TrimPrefix(strings.TrimPrefix(addr, "https://"), "http://")
+		}
+		summary = secondary.Render(label) + muted.Render("   "+truncate(addr, room)+"   "+key)
+		if p.Account != "" && lipgloss.Width(summary)+18 <= width {
+			summary = spread(summary, hints(width, "o connection"), width)
 		}
 		if c := a.quotas.byKey[keyOf(p, name)]; c != nil && c.read && c.q.Error != "" && !c.q.NoSource {
 			second = quotaTarget(c.p)
 		}
+
 	}
 	notes := boundEngines(a, name)
 	if check := checkLine(a, name); check != "" {
