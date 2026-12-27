@@ -187,7 +187,7 @@ func (s *Server) readQuotaOf(ctx context.Context, cfg *config.Config, st *state)
 	byAccount := map[string]*ask{}
 	var asks []*ask
 	for _, l := range leaves {
-		p := cfg.Providers[l]
+		p := cfg.ForQuota(cfg.Providers[l])
 		key, err := s.res.Resolve(p)
 		if err != nil {
 			continue

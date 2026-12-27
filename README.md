@@ -6,7 +6,7 @@ Run multiple Claude Code, Codex, Pi and Antigravity (`agy`) providers side by si
 ak kimi                 claude on kimi
 ak relay:high           codex on your gateway, reasoning high
 ak cpapi -p "..."       pi on your own relay, one-shot
-ak                      the launcher: pick one with enter or 1-9
+ak                      inline launcher, enter to run, e to edit
 ```
 
 ## Why
@@ -73,7 +73,7 @@ ak login <vendor|provider> / logout   sign in to a vendor or native provider, or
 ak accounts                     accounts and the providers on each
 ak import --from <source>       copy providers over
 ak usage | quota | check | models   the parts of status, for scripts
-ak quota board                  every plan and balance as cards, full screen
+ak board                        full quota and usage charts (tab to switch)
 ak bind / unbind                what claude/codex/pi/agy typed in a repository run on
 ak default <engine> <name>      what they run on where nothing is bound
 ak which [--all]                what they run on here, and why; --all lists every binding

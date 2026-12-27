@@ -16,6 +16,7 @@ import (
 	"github.com/abcdlsj/ak/internal/quota"
 	"github.com/abcdlsj/ak/internal/secrets"
 	"github.com/abcdlsj/ak/internal/ui"
+	"github.com/charmbracelet/x/term"
 	"github.com/spf13/cobra"
 )
 
@@ -54,12 +55,23 @@ docs/status.md. quota_cmd runs a command for one provider.`,
 			if asJSON {
 				return json.NewEncoder(os.Stdout).Encode(results)
 			}
-			printQuota(holders, results)
+			if w, _, err := term.GetSize(os.Stdout.Fd()); err == nil && w > 0 {
+				fmt.Println(ui.InlineQuota(results, w))
+			} else {
+				printQuota(holders, results)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&asJSON, "json", false, "Output as JSON")
 	cmd.AddCommand(newQuotaWaitCmd(), newQuotaBoardCmd())
+	return cmd
+}
+
+func newBoardCmd() *cobra.Command {
+	cmd := newQuotaBoardCmd()
+	cmd.Aliases = nil
+	cmd.Short = "Open the full quota and usage charts"
 	return cmd
 }
 
@@ -70,7 +82,7 @@ func newQuotaBoardCmd() *cobra.Command {
 		Short:   "Every plan and balance as cards, in a full-screen view",
 		Long: `Show each account, and each provider on its own with a balance source, as a
 card: every allowance window with the share left as a big pixel number, a
-tick bar and when it resets, and money left. r reads them again.`,
+tick bar and when it resets, and money left. Tab switches to usage charts. r reads them again.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := loadConfig()

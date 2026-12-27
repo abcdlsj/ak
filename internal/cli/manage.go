@@ -417,13 +417,7 @@ its vendor (kimi, commandcode, dpsk), the provider pi knows, or its host.
 				if cmd.Flags().Changed("kind") {
 					d.Kind = string(p.Kind)
 				}
-				if err := runForm(cmd, d, cfg); err != nil {
-					return err
-				}
-				name, p = d.Name, d.Provider()
-				if d.Native {
-					native = true
-				}
+				return editInline(cfg, d)
 			}
 			if name, err = core.NameFor(cfg, name, p); err != nil {
 				return err
@@ -459,13 +453,18 @@ its vendor (kimi, commandcode, dpsk), the provider pi knows, or its host.
 
 func newEditCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:               "edit <name>",
-		ValidArgsFunction: completeFirstProvider,
-		Short:             "Change a provider",
+		Use: "edit <name>",
+		ValidArgsFunction: func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+			if len(args) > 0 {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			return completeHolders(cmd, args, prefix)
+		},
+		Short: "Edit a command or shared connection",
 		Long: `Change a provider and regenerate its command.
 
   ak edit kimi --model kimi-k3    # change only the given fields
-  ak edit kimi                    # with no flags, opens a form`,
+  ak edit kimi                    # inline editor for a command or connection`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := readKeyFlag(cmd); err != nil {
@@ -478,12 +477,14 @@ func newEditCmd() *cobra.Command {
 			name := args[0]
 			p, ok := cfg.Providers[name]
 			if !ok {
+				if _, exists := cfg.Accounts[name]; exists && cmd.Flags().NFlag() == 0 {
+					return editInline(cfg, ui.EditDraft(cfg, name))
+				}
 				return fmt.Errorf("provider %q does not exist", name)
 			}
 			// Edit what providers.toml holds, so a field the account gives
 			// keeps following the account.
 			p = cfg.Stored(p)
-			newName := name
 			changed := applyProviderFlags(cmd, &p, true)
 			if p.Account != "" && cmd.Flags().Changed("key") {
 				return fmt.Errorf("%s runs on account %s, whose key it uses; change it with `ak login %s %s`",
@@ -495,25 +496,12 @@ func newEditCmd() *cobra.Command {
 			}
 			changed += n
 			if changed == 0 {
-				d := ui.EditDraft(cfg, name)
-				if err := runForm(cmd, d, cfg); err != nil {
-					return err
-				}
-				newName = d.Name
-				if strings.TrimSpace(newName) != "" {
-					p = d.Finalize(newName)
-				} else {
-					p = d.Provider()
-				}
+				return editInline(cfg, ui.EditDraft(cfg, name))
 			}
-			if err := core.Edit(cfg, name, newName, p); err != nil {
+			if err := core.Update(cfg, name, p); err != nil {
 				return err
 			}
-			if newName != name {
-				out.Done(os.Stdout, "renamed %s to %s (%s)", name, newName, commandOf(cfg, newName))
-			} else {
-				out.Done(os.Stdout, "changed %s", name)
-			}
+			out.Done(os.Stdout, "changed %s", name)
 			return runSync(cfg, false)
 		},
 	}
@@ -532,22 +520,22 @@ func presetIsVendor(_ *pflag.FlagSet, name string) pflag.NormalizedName {
 	return pflag.NormalizedName(name)
 }
 
-// runForm runs the provider form; a new provider is first asked its engine
-// and what it runs on, signing in first when that is a vendor.
-func runForm(cmd *cobra.Command, d *ui.Draft, cfg *config.Config) error {
-	if d.IsNew() {
-		if err := runHuh(d.PickForm(cfg)); err != nil {
-			return err
-		}
-		d.ApplyPick(cfg)
-		if v, ok := d.SignInFirst(); ok {
-			if err := signIn(cmd, cfg, v, v.ID, "", ""); err != nil {
-				return err
-			}
-			d.UseAccount(cfg, v.ID)
-		}
+// Interactive add/edit share the launcher's inline editor. Scripted flags
+// above never start a terminal or read a balance.
+func editInline(cfg *config.Config, d *ui.Draft) error {
+	name, err := ui.RunEditor(cfg, d)
+	if err != nil {
+		return err
 	}
-	return runHuh(d.Form(cfg))
+	if _, ok := cfg.Providers[name]; !ok {
+		out.Done(os.Stdout, "saved connection %s", name)
+		return runSync(cfg, false)
+	}
+	out.Done(os.Stdout, "saved %s (%s)", name, commandOf(cfg, name))
+	if p := cfg.Providers[name]; p.UsesEngineLogin() && p.PiProvider == "" {
+		printNativeLoginHint(name, p)
+	}
+	return runSync(cfg, false)
 }
 
 func runHuh(f *huh.Form) error {

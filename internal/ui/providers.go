@@ -1,8 +1,8 @@
 package ui
 
 import (
-	"cmp"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -22,9 +22,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 )
 
-// providersPage is the home page: an engine-filtered launcher with live quota
-// visibility, direct Enter launch, a routing-decision inspector beside it, and
-// a focused 6-key footer plus the `x` action menu.
+// providersPage lists runnable commands. The cursor owns a single compact summary.
 type providersPage struct {
 	cursor    int
 	engineIdx int // 0 = All, 1..len(config.Kinds) = specific engine
@@ -49,7 +47,7 @@ func (p *providersPage) help() []string {
 	if p.filtering {
 		return []string{"enter keep filter", "esc clear"}
 	}
-	return []string{"enter launch", "v variant", "b bind", "e edit", "n new", "/ filter", "x actions"}
+	return []string{"enter run", "e edit", "/ find", "n new", "x more", "r refresh"}
 }
 
 func (p *providersPage) activeEngine() config.Kind {
@@ -79,7 +77,7 @@ func (p *providersPage) visible(cfg *config.Config) []string {
 		if eng != "" && pr.Kind != eng {
 			continue
 		}
-		hay := strings.ToLower(strings.Join([]string{n, pr.Display, pr.Model, pr.Account, pr.BaseURL, string(pr.Kind)}, " "))
+		hay := strings.ToLower(strings.Join([]string{n, pr.Display, pr.Model, pr.Account, safeAddress(pr.BaseURL), string(pr.Kind)}, " "))
 		if q == "" || strings.Contains(hay, q) {
 			if pr.IsPool() {
 				pools = append(pools, n)
@@ -166,6 +164,8 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 	}
 
 	switch key.String() {
+	case "i":
+		return a.open(&infoOverlay{name: name})
 	case "x":
 		return a.open(newActionMenuOverlay(a, name))
 	case "b":
@@ -189,11 +189,13 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 		default:
 			return a.notify("edit the provider (e) to change its API key", false)
 		}
-	case "e":
-		if a.cfg.Providers[name].IsPool() {
-			return a.open(newPoolEditorOverlay(a.cfg, name, a.cfg.Providers[name].Kind))
+	case "o":
+		if acc := a.cfg.Providers[name].Account; acc != "" {
+			return a.open(newConnectionForm(acc))
 		}
-		return a.open(newFormOverlay(EditDraft(a.cfg, name)))
+		fallthrough
+	case "e":
+		return a.editCommand(name)
 	case "d":
 		return a.open(newConfirmOverlay(
 			fmt.Sprintf("Delete provider %s and its command %s%s?", name, a.cfg.Settings.Prefix, name),
@@ -201,6 +203,7 @@ func (p *providersPage) update(a *app, msg tea.Msg) tea.Cmd {
 				if err := core.Remove(a.cfg, name); err != nil {
 					return a.notify(err.Error(), true)
 				}
+				a.quotas.reset(a.cfg)
 				return a.sync()
 			}))
 	case "*":
@@ -278,118 +281,83 @@ func variantNames(cfg *config.Config, name string) []string {
 	return out
 }
 
-func (p *providersPage) engineBar() string {
-	labels := []string{"All"}
-	for _, k := range config.Kinds {
-		labels = append(labels, k.CommandName())
+func (p *providersPage) view(a *app, w, h int) string {
+	if len(a.cfg.Names()) == 0 {
+		return dimStyle.Render("n  New command    2  Connections")
 	}
-	var chips []string
-	for i, l := range labels {
-		if i == p.engineIdx {
-			chips = append(chips, chipActiveStyle.Render(l))
-		} else {
-			chips = append(chips, chipStyle.Render(l))
-		}
-	}
-	return strings.Join(chips, " ") + "  " + dimStyle.Render("←/→ filter")
-}
-
-func (p *providersPage) view(a *app, width, height int) string {
-	if len(a.cfg.Providers) == 0 {
-		return dimStyle.Render("No providers yet. Press n to add one, or run `ak import --from cc-switch`.")
-	}
-	top := p.engineBar() + "\n"
-	if p.filtering || p.filter.Value() != "" {
-		top += p.filter.View() + "\n"
-	}
-	top += "\n"
 	names := p.visible(a.cfg)
+	engine := "All"
+	if k := p.activeEngine(); k != "" {
+		engine = k.CommandName()
+	}
+	filter := dimStyle.Render(fmt.Sprintf("← %s →  %d/%d", engine, min(p.cursor+1, len(names)), len(names)))
+	if p.filtering || p.filter.Value() != "" {
+		p.filter.Width = max(w-5, 2)
+		filter = p.filter.View()
+	}
 	if len(names) == 0 {
-		return top + dimStyle.Render("No provider matches the filter.")
+		return filter + "\n" + dimStyle.Render("No matches · esc clears filter")
 	}
 	name, _ := p.selected(a.cfg)
-	// The detail beside the list when there is room; below a narrow list,
-	// only what would make the launch fail.
-	if width >= 100 {
-		listW := width - min(max(width*2/5, 46), 60) - 2
-		availH := height - lipgloss.Height(top)
-		list := p.list(a, names, listW, availH)
-		detail := detailPanel(a, name, width-listW-2, availH)
-		return top + lipgloss.JoinHorizontal(lipgloss.Top,
-			lipgloss.NewStyle().Width(listW).Render(list), "  ", detail)
-	}
-	list := p.list(a, names, width, height-lipgloss.Height(top)-2)
-	if pr := problemLine(a, name); pr != "" {
-		list = strings.TrimRight(list, "\n") + "\n\n" + truncate(pr, width)
-	}
-	return top + list
-}
-
-func (p *providersPage) list(a *app, names []string, width, height int) string {
-	cfg := a.cfg
-	nameW, kindW, quotaW := len("PROVIDER"), len("ENGINE"), 14
+	nw := len("Command") + 2
+	modelWidth := len("Model") + 2
 	for _, n := range names {
-		displayN := n + rowBadges(a, n)
-		nameW = max(nameW, lipgloss.Width(displayN))
-		kindW = max(kindW, len(cfg.Providers[n].Kind.CommandName()))
+		nw = max(nw, lipgloss.Width(n)+2)
+		modelWidth = max(modelWidth, lipgloss.Width(modelCell(a, n))+2)
 	}
-	nameW = min(nameW, max(width/2, 18))
-	modelW := max(width-nameW-kindW-quotaW-12, 8)
-
-	var b strings.Builder
-	head := fmt.Sprintf("    %-*s  %-*s  %-*s  %s", nameW, "PROVIDER", kindW, "ENGINE", quotaW, "QUOTA", "MODEL")
-	b.WriteString(headStyle.Render(head) + "\n")
-
-	rows := max(height-1, 3)
-	start := 0
-	if p.cursor >= rows {
-		start = p.cursor - rows + 1
+	nw = min(nw, max(w/3, 9))
+	ew := 9
+	if w < 40 {
+		ew = 0
 	}
-	for i := start; i < len(names) && i < start+rows; i++ {
+	mw := clamp(w-nw-ew-32, 0, min(modelWidth, 30))
+	if mw < 7 {
+		mw = 0
+	}
+	col := func(s string, n int) string {
+		if n == 0 {
+			return ""
+		}
+		return pad(truncate(s, n-2), n)
+	}
+	header := headStyle.Render("  " + col("Command", nw) + col("Engine", ew) + col("Model", mw) + "Quota left")
+	if p.filtering || p.filter.Value() != "" {
+		header = filter
+	} else if w > 56 {
+		header = spread(header, filter, w)
+	}
+	var lines []string
+	if h > 2 || p.filtering {
+		lines = append(lines, header)
+	}
+	detailH := clamp(h-len(lines)-2, 0, 2)
+	first, end := windowRows(len(names), p.cursor, h-len(lines)-detailH)
+	for i := first; i < end; i++ {
 		n := names[i]
-		pr := cfg.Providers[n]
-		r := row{picked: i == p.cursor}
-		if r.picked {
-			r.add(rowStyle, "▌ ")
-		} else {
-			r.add(rowStyle, "  ")
+		pr := a.cfg.Providers[n]
+		r := selectedRow(i == p.cursor)
+		style := rowStyle
+		if st, ok := a.statuses[n]; ok && (st.NoEngine || st.NoKey || st.NeedsLogin) {
+			style = warnStyle
 		}
-		st, mark := statusMark(a, n)
-		r.add(st, mark)
-		nameLabel := truncate(n+rowBadges(a, n), nameW)
-		r.add(rowStyle, " "+pad(nameLabel, nameW)+"  ")
-		r.add(dimStyle, pad(pr.Kind.CommandName(), kindW)+"  ")
-		qSt, qTxt := compactQuotaCell(a, n)
-		r.add(qSt, pad(truncate(qTxt, quotaW), quotaW)+"  ")
-		model := truncate(modelCell(a, n), modelW)
-		if model == "" {
-			r.add(dimStyle, "-")
-		} else {
-			r.add(rowStyle, model)
+		r.add(style, col(n, nw))
+		engine := pr.Kind.CommandName()
+		if pr.IsPool() {
+			engine = "pool"
 		}
-		b.WriteString(r.render(width) + "\n")
+		r.add(dimStyle, col(engine, ew))
+		r.add(rowStyle, col(dash(modelCell(a, n)), mw))
+		if pr.IsPool() {
+			r.add(poolQuotaCell(a, n))
+		} else {
+			r.add(quotaLine(a.quotas.byKey[keyOf(pr, n)], a.spinner.View(), w-2-nw-ew-mw))
+		}
+		lines = append(lines, r.render(w))
 	}
-	if len(names) > start+rows {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d more", len(names)-start-rows)))
+	if detailH > 0 {
+		lines = append(lines, detailPanel(a, name, w, detailH))
 	}
-	return b.String()
-}
-
-func rowBadges(a *app, name string) string {
-	p := a.cfg.Providers[name]
-	var tags []string
-	if p.IsPool() {
-		tags = append(tags, "pool")
-	}
-	if a.bound[p.Kind] == name {
-		tags = append(tags, "bound")
-	} else if a.cfg.Settings.EngineDefault(p.Kind) == name {
-		tags = append(tags, "global")
-	}
-	if len(tags) == 0 {
-		return ""
-	}
-	return " [" + strings.Join(tags, "·") + "]"
+	return strings.Join(lines, "\n")
 }
 
 // modelCell is what a provider answers with, in a list's width: the name a
@@ -409,12 +377,6 @@ func modelCell(a *app, name string) string {
 		return models[0] + rest
 	}
 	return p.Model + " → " + models[0] + rest
-}
-
-// saysMore reports whether the models a provider answers with say something
-// its own model field does not.
-func saysMore(models []string, model string) bool {
-	return len(models) > 1 || (len(models) == 1 && models[0] != model)
 }
 
 // runsOn names what a provider talks to, short: its account, a pool's
@@ -454,29 +416,6 @@ func runsOn(cfg *config.Config, name string) string {
 	return hostOf(p.BaseURL)
 }
 
-// rowNumber is the launch digit for row i, blank past nine or for the header.
-func rowNumber(i int) string {
-	if i < 0 || i >= 9 {
-		return "   "
-	}
-	return fmt.Sprintf("%d  ", i+1)
-}
-
-// statusMark is a one-cell health indicator; unknown until checks finish.
-func statusMark(a *app, name string) (lipgloss.Style, string) {
-	st, ok := a.statuses[name]
-	switch {
-	case !ok:
-		return dimStyle, "·"
-	case st.OK():
-		return okStyle, "●"
-	case st.NoEngine || st.NoKey || st.NeedsLogin:
-		return errStyle, "●"
-	default:
-		return warnStyle, "●"
-	}
-}
-
 // problemLine names what would make the provider's command fail, if anything.
 func problemLine(a *app, name string) string {
 	st, ok := a.statuses[name]
@@ -500,119 +439,46 @@ func mappingSummary(p config.Provider) string {
 	return strings.Join(parts, ", ")
 }
 
-// detailPanel shows one provider at a glance: what it runs on and how it
-// signs in, its models, what is left of its plan when that has been read,
-// and its recent usage. A field with nothing to say is left out.
+// The two context lines never push the selected command off the screen.
 func detailPanel(a *app, name string, width, maxHeight int) string {
-	cfg := a.cfg
-	p := cfg.Providers[name]
-	inner := max(width-4, 10)
-
-	var b strings.Builder
-	title := titleStyle.Render(name)
-	if cfg.Settings.Default == name {
-		title += badgeStyle.Render("  ★ default")
-	}
-	b.WriteString(title + "\n")
-	sub := string(p.Kind) + " · " + cfg.Settings.Prefix + name
-	if p.Display != "" && p.Display != name {
-		sub = p.Display + " · " + sub
-	}
-	b.WriteString(dimStyle.Render(truncate(sub, inner)) + "\n\n")
-
-	// Each block is its fields; an empty block takes no room, and the
-	// blocks are a blank line apart.
-	var blocks []string
-	var cur strings.Builder
-	field := func(label, value string) {
-		if value != "" {
-			cur.WriteString(labelStyle.Render(pad(label, detailLabelW)) + truncate(value, inner-detailLabelW) + "\n")
-		}
-	}
-	block := func(text string) {
-		if text != "" {
-			blocks = append(blocks, strings.TrimRight(text, "\n"))
-		}
-	}
-	flush := func() { block(cur.String()); cur.Reset() }
-
-	if p.IsPool() {
-		field("mode", poolModeLabel(cfg, name))
-		field("mapping", mappingSummary(p))
-	} else {
+	p := a.cfg.Providers[name]
+	var summary, second string
+	switch {
+	case p.IsPool():
+		summary = poolModeLabel(a.cfg, name) + "  " + strings.Join(p.AllMembers(), " → ")
+		second = "i  routing & traffic"
+	case p.UsesEngineLogin():
+		summary = authSummary(a.cfg, p) + "  " + shortHome(p.HomeDir())
+		second = "l  sign in"
+	default:
+		label := "Endpoint"
 		if p.Account != "" {
-			field("account", accountSummary(cfg, p.Account))
+			label = p.Account
 		}
-		if !p.UsesEngineLogin() && p.PiProvider == "" {
-			field("endpoint", p.BaseURL)
+		key := keySummary(p)
+		room := width - lipgloss.Width(label) - lipgloss.Width(key) - 4
+		summary = badgeStyle.Render(label) + "  " + truncate(safeAddress(p.BaseURL), room) + "  " + key
+		if p.Account != "" {
+			summary += "    " + hints(width, "o shared settings")
 		}
-		if home := p.HomeDir(); home != "" {
-			field("directory", shortHome(home))
-		}
-	}
-	field("sign-in", authSummary(cfg, p))
-	if here := boundEngines(a, name); len(here) > 0 {
-		field("here", strings.Join(here, ", "))
-	}
-	flush()
-
-	field("model", p.Model)
-	if models := core.ModelNames(cfg, name, a.routes.Models); saysMore(models, p.Model) {
-		field("serves", strings.Join(models, ", "))
-	}
-	switch p.Kind {
-	case config.KindClaude:
-		if p.Opus != p.Model || p.Sonnet != p.Model || p.Haiku != p.Model {
-			field("tiers", tiersSummary(p))
-		}
-	case config.KindCodex:
-		if !p.UsesEngineLogin() {
-			field("wire api", p.WireAPI)
-		}
-		field("effort", p.Reasoning)
-	case config.KindPi:
-		if p.PiProvider == "" && !p.IsPool() && !p.UsesEngineLogin() {
-			field("pi api", cmp.Or(p.PiAPI, "anthropic-messages"))
+		if c := a.quotas.byKey[keyOf(p, name)]; c != nil && c.read && c.q.Error != "" && !c.q.NoSource {
+			second = quotaTarget(c.p)
 		}
 	}
-	if p.ContextWindow > 0 || p.MaxTokens > 0 {
-		var parts []string
-		if p.ContextWindow > 0 {
-			parts = append(parts, fmt.Sprintf("ctx %d", p.ContextWindow))
-		}
-		if p.MaxTokens > 0 {
-			parts = append(parts, fmt.Sprintf("max %d", p.MaxTokens))
-		}
-		field("limits", strings.Join(parts, " · "))
+	notes := boundEngines(a, name)
+	if check := checkLine(a, name); check != "" {
+		notes = append(notes, check)
 	}
-	field("launch", launchSummary(cfg, name))
-	if chk := checkLine(a, name); chk != "" {
-		field("check", chk)
+	if issue := problemLine(a, name); issue != "" {
+		notes = append(notes, issue)
 	}
-	flush()
-
-	block(planSummary(a, name, inner))
-	block(usageSummary(a, name))
-	if p.IsPool() {
-		block(poolDecisionTree(a, name, inner))
-		block(poolFlow(a, name, inner))
+	if len(notes) > 0 {
+		second = strings.Join(notes, "  ")
 	}
-	if st, ok := a.statuses[name]; ok && !st.OK() {
-		for _, pr := range st.Problems() {
-			cur.WriteString(errStyle.Render("✗ "+pr) + "\n")
-		}
-		flush()
+	if maxHeight < 2 || second == "" {
+		return truncate(summary, width)
 	}
-	b.WriteString(strings.Join(blocks, "\n\n"))
-	content := strings.TrimRight(b.String(), "\n")
-	if maxHeight > 4 {
-		lines := strings.Split(content, "\n")
-		if len(lines) > maxHeight-2 {
-			lines = lines[:maxHeight-2]
-			content = strings.Join(lines, "\n")
-		}
-	}
-	return panelStyle.Width(width - 2).Render(content)
+	return truncate(summary, width) + "\n" + truncate(second, width)
 }
 
 func boundEngines(a *app, name string) []string {
@@ -669,9 +535,6 @@ func checkLine(a *app, name string) string {
 	}
 }
 
-// detailLabelW is the width of the detail panel's labels.
-const detailLabelW = 10
-
 // authSummary says how a provider signs in. Only a provider that needs a
 // key and has none says it is missing.
 func authSummary(cfg *config.Config, p config.Provider) string {
@@ -725,65 +588,23 @@ func shortHome(path string) string {
 	return path
 }
 
-// tiersSummary lists the claude model tiers.
-func tiersSummary(p config.Provider) string {
-	return fmt.Sprintf("opus %s · sonnet %s · haiku %s", dash(p.Opus), dash(p.Sonnet), dash(p.Haiku))
-}
-
-// launchSummary is what a bare launch picks: the default variant, or that
-// it asks among the variants.
-func launchSummary(cfg *config.Config, name string) string {
-	if v := cfg.Providers[name].DefaultVariant; v != "" {
-		return "always " + v
-	}
-	if vs := variantNames(cfg, name); len(vs) > 0 {
-		return "asks: " + strings.Join(vs, " ")
-	}
-	return ""
-}
-
-// planSummary is what is left of the provider's account or own plan, once
-// the Accounts page has read it this run.
-func planSummary(a *app, name string, width int) string {
-	q, ok := a.quotaOf(name)
-	if !ok || q.Error != "" || q.NoSource {
-		return ""
-	}
-	return planBars(q, width)
-}
-
-// accountSummary names an account and its vendor.
-func accountSummary(cfg *config.Config, name string) string {
-	acc, ok := cfg.Accounts[name]
-	if !ok {
-		return errStyle.Render(name + " (missing)")
-	}
-	s := name
-	if v, ok := vendor.Lookup(acc.Vendor); ok {
-		s += " · " + v.Name
-	}
-	if acc.User != "" {
-		s += " · " + acc.User
-	}
-	return s
-}
-
 func keySummary(p config.Provider) string {
 	switch {
 	case p.APIKeyRef != "":
-		return "ref " + p.APIKeyRef
+		return refLabel(p.APIKeyRef)
 	case p.APIKey != "":
-		return "set (" + maskKey(p.APIKey) + ")"
+		return "Key " + maskKey(p.APIKey)
 	default:
 		return errStyle.Render("missing")
 	}
 }
 
 func maskKey(k string) string {
-	if len(k) <= 8 {
-		return strings.Repeat("*", len(k))
+	r := []rune(k)
+	if len(r) <= 10 {
+		return "••••"
 	}
-	return k[:4] + "…" + k[len(k)-4:]
+	return "••••" + string(r[len(r)-4:])
 }
 
 // usageSummary is the provider's last 30 days, once the logs are scanned.
@@ -934,4 +755,79 @@ func poolDecisionTree(a *app, name string, width int) string {
 		}
 	}
 	return b.String()
+}
+
+func safeAddress(base string) string {
+	u, err := url.Parse(base)
+	if err != nil || u.Host == "" {
+		return "—"
+	}
+	return u.Scheme + "://" + u.Host + u.Path
+}
+
+func refLabel(ref string) string {
+	scheme, _, _ := strings.Cut(ref, ":")
+	if scheme == "env" {
+		return ref
+	}
+	return scheme + " reference"
+}
+
+type infoOverlay struct {
+	name   string
+	scroll int
+}
+
+func (o *infoOverlay) update(_ *app, msg tea.Msg) (bool, tea.Cmd) {
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "down", "j":
+			o.scroll++
+		case "up", "k":
+			o.scroll = max(0, o.scroll-1)
+		case "esc", "i", "enter", "q", "ctrl+c":
+			return true, nil
+		}
+	}
+	return false, nil
+}
+func (o *infoOverlay) view(a *app, w int) string {
+	n := o.name
+	p := a.cfg.Providers[n]
+	lines := []string{p.Kind.CommandName() + "  " + modelCell(a, n), detailPanel(a, n, w, 2)}
+	if p.IsPool() {
+		lines = append(lines, mappingSummary(p), poolDecisionTree(a, n, w), poolFlow(a, n, w))
+	} else {
+		if p.Account != "" {
+			lines = append(lines, "Shared by  "+strings.Join(a.cfg.UsersOf(p.Account), ", "))
+		}
+		if c := a.quotas.byKey[keyOf(p, n)]; c != nil {
+			lines = append(lines, quotaTarget(c.p))
+			if c.q.Error != "" {
+				lines = append(lines, quotaError(c))
+			} else {
+				lines = append(lines, planBars(c.q, w))
+			}
+		}
+	}
+	if p.Display != "" {
+		lines = append(lines, "Display  "+p.Display)
+	}
+	if p.DefaultVariant != "" {
+		lines = append(lines, "Variant  "+p.DefaultVariant)
+	}
+	if p.HomeDir() != "" {
+		lines = append(lines, "Directory  "+shortHome(p.HomeDir()))
+	}
+	if a.usage.loaded {
+		lines = append(lines, usageSummary(a, n))
+	}
+	return scrollText(a, "ak "+n, strings.Join(lines, "\n"), &o.scroll)
+}
+
+func (a *app) editCommand(name string) tea.Cmd {
+	if p := a.cfg.Providers[name]; p.IsPool() {
+		return a.open(newPoolEditorOverlay(a.cfg, name, p.Kind))
+	}
+	return a.open(newFormOverlay(EditDraft(a.cfg, name)))
 }

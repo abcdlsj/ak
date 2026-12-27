@@ -4,8 +4,7 @@
 // DeepSeek, Kimi, Zhipu or MiniMax provider needs no extra configuration; a
 // provider may name one with the `quota` field or point quota_cmd at a script
 // that prints its own answer. Most sources are TOML plugins (plugins/*.toml,
-// and the user's <config dir>/quota.d/*.toml); the rest are Go. Nothing here runs unless a
-// balance is asked for, so `ak` never makes a network call on its own.
+// and the user’s <config dir>/quota.d/*.toml). The launcher reads each balance.
 package quota
 
 import (
@@ -19,6 +18,8 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -144,7 +145,7 @@ func DedupKey(p config.Provider, key string) string {
 	sort.Strings(vars)
 	// The home is part of the account: two providers with a directory each ask
 	// about two different sign-ins, whatever their endpoint says.
-	return strings.Join([]string{key, hostOf(p.BaseURL), p.Quota, p.QuotaCmd,
+	return strings.Join([]string{key, hostOf(p.BaseURL), p.QuotaIssue, p.Quota, p.QuotaCmd,
 		strings.Join(vars, "&"), config.ExpandHome(p.HomeDir())}, "\x00")
 }
 
@@ -153,6 +154,29 @@ func DedupKey(p config.Provider, key string) string {
 // failure is in Error rather than returned, so the caller can print one row per
 // provider.
 func Query(ctx context.Context, name string, p config.Provider, key string) Quota {
+	q := query(ctx, name, p, key)
+	// An HTTP error or script may echo an Authorization value into its response.
+	for _, secret := range append(slices.Collect(maps.Values(p.Secrets)), key) {
+		if secret == "" {
+			continue
+		}
+		if len(secret) < 4 {
+			// Do not erase ordinary letters inside error messages for short credentials.
+			token := regexp.MustCompile(`\b` + regexp.QuoteMeta(secret) + `\b`)
+			q.Error = token.ReplaceAllString(q.Error, "[redacted]")
+			q.Detail = token.ReplaceAllString(q.Detail, "[redacted]")
+		} else {
+			q.Error = strings.ReplaceAll(q.Error, secret, "[redacted]")
+			q.Detail = strings.ReplaceAll(q.Detail, secret, "[redacted]")
+		}
+	}
+	return q
+}
+
+func query(ctx context.Context, name string, p config.Provider, key string) Quota {
+	if p.QuotaIssue != "" {
+		return Quota{Provider: name, Source: p.Quota, Error: p.QuotaIssue}
+	}
 	if p.QuotaCmd != "" {
 		q, err := runScript(ctx, p, key)
 		q.Provider = name

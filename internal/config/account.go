@@ -3,6 +3,7 @@ package config
 import (
 	"cmp"
 	"maps"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -23,6 +24,12 @@ type Account struct {
 	// refuses the rest is stated once here rather than in every provider on
 	// the account. A provider naming a model of its own keeps it.
 	Model string `toml:"model,omitempty"`
+	// Endpoints overrides the vendor by protocol for this connection only.
+	Endpoints    map[string]string `toml:"endpoints,omitempty"`
+	Quota        string            `toml:"quota,omitempty"`
+	QuotaBaseURL string            `toml:"quota_base_url,omitempty"`
+	// QuotaKey lives only in auth.json. It is never inherited by a launch.
+	QuotaKey string `toml:"-" json:"-"`
 	// APIKey is the plaintext key, kept in auth.json like a provider's.
 	APIKey    string `toml:"-"`
 	APIKeyRef string `toml:"api_key_ref,omitempty"`
@@ -63,7 +70,26 @@ func (c *Config) Vendor(p Provider) (vendor.Vendor, bool) {
 	if p.Account == "" {
 		return vendor.Vendor{}, false
 	}
-	return vendor.Lookup(c.Accounts[p.Account].Vendor)
+	a := c.Accounts[p.Account]
+	v, ok := vendor.Lookup(a.Vendor)
+	if !ok || len(a.Endpoints) == 0 {
+		return v, ok
+	}
+	// The registry shares maps and slices between accounts.
+	v.Endpoints = slices.Clone(v.Endpoints)
+	v.Engines = maps.Clone(v.Engines)
+	for i, e := range v.Endpoints {
+		if u := a.Endpoints[e.Protocol]; u != "" {
+			v.Endpoints[i].BaseURL = u
+		}
+	}
+	for k, e := range v.Engines {
+		if u := a.Endpoints[e.Protocol]; u != "" {
+			e.BaseURL = u
+			v.Engines[k] = e
+		}
+	}
+	return v, true
 }
 
 // inherited pairs each provider field an endpoint can set with the
@@ -110,7 +136,7 @@ func (c *Config) resolveOn(p Provider, protocol string) Provider {
 	a := c.Accounts[p.Account]
 	p.APIKey, p.APIKeyRef, p.AuthKey, p.Secrets = a.APIKey, a.APIKeyRef, "", a.Secrets
 	v, _ := c.Vendor(p)
-	p.Quota = cmp.Or(p.Quota, v.Quota)
+	p.Quota = cmp.Or(p.Quota, a.Quota, v.Quota)
 	var (
 		e  vendor.Endpoint
 		ok bool
@@ -178,6 +204,49 @@ func (c *Config) AccountProvider(name string) (Provider, bool) {
 	return c.resolve(Provider{Kind: Kind(v.Kinds()[0]), Account: name}), true
 }
 
+// QuotaProvider is the billing identity. A relay may issue its own launch
+// key while the original account still owns the plan. Never infer permission
+// to send a relay key to an unused vendor host from a stale preset.
+func (c *Config) QuotaProvider(name string) (Provider, bool) {
+	p, ok := c.AccountProvider(name)
+	if !ok {
+		return Provider{}, false
+	}
+	a := c.Accounts[name]
+	if a.QuotaBaseURL != "" {
+		p.BaseURL = a.QuotaBaseURL
+	}
+	if a.QuotaKey != "" {
+		p.APIKey, p.APIKeyRef = a.QuotaKey, ""
+	} else if a.QuotaBaseURL == "" && p.Quota != "off" {
+		users := c.UsersOf(name)
+		if len(users) > 0 && !slices.ContainsFunc(users, func(n string) bool {
+			other := c.Providers[n]
+			// A vendor can legitimately use separate origins for different engines.
+			return c.Stored(other).BaseURL == "" || sameOrigin(other.BaseURL, p.BaseURL)
+		}) {
+			p.QuotaIssue = "quota host differs from launch · set Quota key or Quota base"
+		}
+	}
+	return p, true
+}
+
+func sameOrigin(x, y string) bool {
+	a, e := url.Parse(x)
+	b, f := url.Parse(y)
+	return e == nil && f == nil && a.Scheme == b.Scheme && strings.EqualFold(a.Host, b.Host)
+}
+
+// ForQuota keeps pool reads consistent with the account's balance in the CLI.
+func (c *Config) ForQuota(p Provider) Provider {
+	if p.Account != "" && p.QuotaCmd == "" {
+		if q, ok := c.QuotaProvider(p.Account); ok {
+			return q
+		}
+	}
+	return p
+}
+
 // Stored is p as providers.toml keeps it: for a provider on an account,
 // without the credentials and without each field equal to what the
 // account gives, so only the provider's own overrides are written. Any
@@ -188,7 +257,7 @@ func (c *Config) Stored(p Provider) Provider {
 	}
 	p.APIKey, p.APIKeyRef, p.AuthKey, p.Secrets = "", "", "", nil
 	v, _ := c.Vendor(p)
-	if p.Quota == v.Quota {
+	if p.Quota == cmp.Or(c.Accounts[p.Account].Quota, v.Quota) {
 		p.Quota = ""
 	}
 	e, ok := v.Endpoint(string(p.Kind))
@@ -234,6 +303,7 @@ func (c *Config) readAccountAuth(auth map[string]string) {
 	for name, a := range c.Accounts {
 		entry := accountEntry(name)
 		a.APIKey = auth[entry]
+		a.QuotaKey = auth["quota:"+name]
 		a.Secrets = nil
 		for k, v := range auth {
 			if s, ok := strings.CutPrefix(k, entry+":"); ok && s != "" {
@@ -251,6 +321,9 @@ func (c *Config) readAccountAuth(auth map[string]string) {
 func (c *Config) writeAccountAuth(auth map[string]string) {
 	for name, a := range c.Accounts {
 		entry := accountEntry(name)
+		if a.QuotaKey != "" {
+			auth["quota:"+name] = a.QuotaKey
+		}
 		if a.APIKey != "" {
 			auth[entry] = a.APIKey
 		}

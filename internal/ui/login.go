@@ -7,8 +7,8 @@ import (
 	"github.com/abcdlsj/ak/internal/core"
 	"github.com/abcdlsj/ak/internal/login"
 	"github.com/abcdlsj/ak/internal/vendor"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 )
 
 // loginOverlay signs in to a vendor as an account: it asks the vendor and
@@ -20,7 +20,11 @@ type loginOverlay struct {
 	name     string
 	method   string
 	key      string
-	form     *huh.Form
+	editor
+	choosing     bool
+	selectMethod bool
+	filter       textinput.Model
+	cursor       int
 
 	// While a device sign-in waits: what to show, and how to stop it.
 	waiting bool
@@ -50,49 +54,59 @@ func (o *loginOverlay) vendor() vendor.Vendor {
 	return v
 }
 
-func (o *loginOverlay) init(a *app) tea.Cmd { return o.build(a).Init() }
-
-func (o *loginOverlay) build(a *app) *huh.Form {
-	if o.form != nil {
-		return o.form
+func (o *loginOverlay) init(a *app) tea.Cmd {
+	if o.vendorID == "" {
+		o.choosing = true
+		o.filter = textinput.New()
+		o.filter.Prompt = "/ "
+		o.filter.Placeholder = "Find service"
+		return o.filter.Focus()
 	}
-	var groups []*huh.Group
-	if !o.fixed {
-		var opts []huh.Option[string]
-		for _, v := range vendor.All() {
-			opts = append(opts, huh.NewOption(v.Name+" ("+v.ID+")", v.ID))
+	o.choosing = false
+	if len(login.Methods(o.vendor())) > 1 && o.method == "" {
+		o.selectMethod = true
+		o.cursor = 0
+		return nil
+	}
+	o.selectMethod = false
+	if !o.fixed || o.then != nil {
+		if _, exists := a.cfg.Accounts[o.vendorID]; exists {
+			o.name = ""
+			o.fixed = false
+			o.add("Connection", &o.name, "choose a new name", "This service is already connected · use a new name")
+		} else if !o.fixed {
+			o.add("Connection", &o.name, o.vendorID, "Blank uses "+o.vendorID)
 		}
-		groups = append(groups, huh.NewGroup(
-			huh.NewSelect[string]().Title("Vendor").Value(&o.vendorID).Options(opts...).Height(12).
-				Description("/ filters"),
-			huh.NewInput().Title("Account name").Value(&o.name).
-				PlaceholderFunc(func() string { return o.vendorID }, &o.vendorID).
-				Description("Blank names it after the vendor"),
-		))
 	}
-	groups = append(groups,
-		huh.NewGroup(
-			huh.NewSelect[string]().Title("Sign in by").Value(&o.method).
-				OptionsFunc(func() []huh.Option[string] {
-					var opts []huh.Option[string]
-					for _, l := range login.Methods(o.vendor()) {
-						opts = append(opts, huh.NewOption(login.Describe(l), l.Method))
-					}
-					return opts
-				}, &o.vendorID),
-		).WithHideFunc(func() bool { return len(login.Methods(o.vendor())) < 2 }),
-		huh.NewGroup(
-			huh.NewInput().Title("API key").Value(&o.key).EchoMode(huh.EchoModePassword).
-				DescriptionFunc(func() string {
-					if u := o.vendor().APIKeyURL; u != "" {
-						return "Get one at " + u
-					}
-					return "Or a reference: env:NAME, cmd:..., keychain:..."
-				}, &o.vendorID),
-		).WithHideFunc(func() bool { return o.chosen().Method != vendor.LoginPaste }),
-	)
-	o.form = huh.NewForm(groups...).WithWidth(min(a.contentWidth(), 80)).WithShowHelp(true)
-	return o.form
+	if o.chosen().Method == vendor.LoginPaste {
+		acc := a.cfg.Accounts[o.name]
+		hint := "Paste a key or use env:, keychain: or cmd:"
+		if o.fixed && acc.HasKey() {
+			hint = "Replaces the key for " + strings.Join(a.cfg.UsersOf(o.name), ", ")
+		}
+		o.editor.key("API key", &o.key, acc.APIKey, acc.APIKeyRef, hint)
+	}
+	if len(o.fields) > 0 {
+		return o.focus(0)
+	}
+	return nil
+}
+
+func (o *loginOverlay) choices() []sourceChoice {
+	var out []sourceChoice
+	if o.selectMethod {
+		for _, l := range login.Methods(o.vendor()) {
+			out = append(out, sourceChoice{l.Method, login.Describe(l)})
+		}
+	} else {
+		for _, v := range vendor.All() {
+			label := v.Name + "  ·  " + v.ID
+			if strings.Contains(strings.ToLower(label), strings.ToLower(o.filter.Value())) {
+				out = append(out, sourceChoice{v.ID, label})
+			}
+		}
+	}
+	return out
 }
 
 // chosen is the login method picked, or the only one there is.
@@ -132,17 +146,58 @@ func (o *loginOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 	if o.waiting {
 		return false, nil
 	}
-	m, cmd := o.build(a).Update(msg)
-	if f, ok := m.(*huh.Form); ok {
-		o.form = f
+	if o.choosing || o.selectMethod {
+		choices := o.choices()
+		if k, ok := msg.(tea.KeyMsg); ok {
+			switch k.String() {
+			case "up":
+				o.cursor = max(o.cursor-1, 0)
+				return false, nil
+			case "down":
+				o.cursor = clamp(o.cursor+1, 0, len(choices)-1)
+				return false, nil
+			case "enter":
+				if len(choices) == 0 {
+					return false, nil
+				}
+				if o.selectMethod {
+					o.method = choices[o.cursor].id
+				} else {
+					o.vendorID = choices[o.cursor].id
+				}
+				return false, o.init(a)
+			}
+		}
+		if o.choosing {
+			var cmd tea.Cmd
+			o.filter, cmd = o.filter.Update(msg)
+			if _, ok := msg.(tea.KeyMsg); ok {
+				o.cursor = 0
+			}
+			return false, cmd
+		}
+		return false, nil
 	}
-	switch o.form.State {
-	case huh.StateAborted:
-		return true, a.notify("sign-in cancelled", false)
-	case huh.StateCompleted:
+	if k, ok := msg.(tea.KeyMsg); ok && (k.String() == "ctrl+s" || k.String() == "enter" && o.editor.cursor >= len(o.fields)-1) {
+		o.hide()
+		if !o.fixed {
+			name := strings.TrimSpace(o.name)
+			if name == "" {
+				name = o.vendorID
+			}
+			if _, exists := a.cfg.Accounts[name]; exists {
+				return false, a.notify("Name taken · choose a new one or renew with l", true)
+			}
+		}
+		if o.chosen().Method == vendor.LoginPaste && strings.TrimSpace(o.key) == "" {
+			return false, a.notify("Enter a key or esc to cancel", true)
+		}
 		return o.run(a)
 	}
-	return false, cmd
+	if len(o.fields) > 0 {
+		return false, o.editor.update(msg)
+	}
+	return false, nil
 }
 
 // run signs in by the method chosen: a pasted key or a file at once, a
@@ -185,21 +240,36 @@ func (o *loginOverlay) save(a *app, c login.Credentials) (bool, tea.Cmd) {
 		return true, a.notify(err.Error(), true)
 	}
 	if o.then != nil {
-		return true, o.then(a, name)
+		return true, tea.Batch(o.then(a, name), a.quotas.refresh(a.cfg, holderKey(true, name)))
 	}
-	return true, tea.Batch(a.notify("signed in to "+o.vendor().Name+" as "+name, false), a.sync())
+	return true, a.saved(holderKey(true, name))
 }
 
 func (o *loginOverlay) view(a *app, width int) string {
-	head := "Sign in"
-	if o.fixed {
-		head += " to " + o.vendor().Name
+	head := "Sign in  " + o.vendor().Name
+	if o.choosing || o.selectMethod {
+		list := o.choices()
+		if o.choosing {
+			head = o.filter.View()
+		}
+		lines := []string{head}
+		first, end := windowRows(len(list), o.cursor, a.bodyHeight())
+		for i := first; i < end; i++ {
+			r := selectedRow(i == o.cursor)
+			r.add(rowStyle, list[i].label)
+			lines = append(lines, r.render(width))
+		}
+		return strings.Join(append(lines, hints(width, "enter select", "esc cancel")), "\n")
 	}
 	if !o.waiting {
-		return section(head, width) + "\n\n" + o.build(a).View() + "\n" + dimStyle.Render("enter next  ·  esc cancel")
+		if len(o.fields) > 0 {
+			return o.editor.view(a, width, head, o.name, "enter next")
+		}
+		return head + "  " + login.Describe(o.chosen()) + "\n" + hints(width, "enter continue", "esc cancel")
 	}
+
 	var b strings.Builder
-	b.WriteString(section(head, width) + "\n\n")
+	b.WriteString(head + "\n")
 	if o.prompt.URL == "" {
 		b.WriteString(a.spinner.View() + " starting the sign-in…\n")
 	} else {

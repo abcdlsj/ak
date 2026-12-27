@@ -41,11 +41,6 @@ var (
 	chipStyle       = lipgloss.NewStyle().Faint(true).Padding(0, 1)
 	chipActiveStyle = lipgloss.NewStyle().Bold(true).Padding(0, 1).Foreground(lipgloss.Color("231")).Background(accentColor)
 
-	panelStyle = lipgloss.NewStyle().
-			Border(lipgloss.RoundedBorder()).
-			BorderForeground(lineColor).
-			Padding(0, 1)
-
 	tileStyle = lipgloss.NewStyle().
 			Border(lipgloss.RoundedBorder()).
 			BorderForeground(lineColor).

@@ -2,7 +2,7 @@ package ui
 
 import (
 	"fmt"
-	"os"
+
 	"slices"
 	"strings"
 
@@ -301,6 +301,7 @@ func (o *poolEditorOverlay) save(a *app) (bool, tea.Cmd) {
 		return false, a.notify(err.Error(), true)
 	}
 	a.home().focus(a.cfg, name)
+	a.savedName = name
 	return true, a.sync()
 }
 
@@ -326,123 +327,53 @@ func (o *poolEditorOverlay) previewLine() string {
 	return okStyle.Render(strings.Join(parts, "  →  "))
 }
 
-func (o *poolEditorOverlay) view(a *app, width int) string {
-	inner := min(max(width-4, 48), 92)
-	var b strings.Builder
-
-	heading := "Create routing pool"
-	if o.orig != "" {
-		heading = "Edit pool · " + o.orig
+func (o *poolEditorOverlay) view(a *app, w int) string {
+	name := o.nameInput.Value()
+	if o.editingName {
+		o.nameInput.Width = max(w-25, 4)
+		name = o.nameInput.View()
 	}
-	b.WriteString(titleStyle.Render(heading) + "\n\n")
-
-	// Name + Engine row
-	namePart := o.nameInput.View()
-	if !o.editingName {
-		val := strings.TrimSpace(o.nameInput.Value())
-		if val == "" {
-			val = dimStyle.Render("(unset — press n)")
-		} else {
-			val = tileValueStyle.Render(val)
-		}
-		namePart = labelStyle.Render("Name: ") + val
-	}
-	engLabel := labelStyle.Render("Engine: ") + badgeStyle.Render(o.kind().CommandName())
+	t := o.tiers[o.activeTier]
+	title := titleStyle.Render("Pool  "+name) + "   " + o.kind().CommandName()
 	if o.orig == "" {
-		engLabel += dimStyle.Render(" (e to switch)")
+		title += " (e)"
 	}
-	b.WriteString(namePart + "    " + engLabel + "\n\n")
-
-	// Tier tabs
-	var tabs []string
-	for i, t := range o.tiers {
-		lbl := fmt.Sprintf("Tier %d (%d)", i+1, len(t.Members))
-		if i == o.activeTier {
-			tabs = append(tabs, chipActiveStyle.Render(lbl))
-		} else {
-			tabs = append(tabs, chipStyle.Render(lbl))
-		}
+	rule := fmt.Sprintf("Tier %d/%d   s %s   r reserve %s", o.activeTier+1, len(o.tiers), t.Strategy, dash(t.Reserve))
+	if t.Strategy == config.StrategySmart {
+		rule += "   p " + t.Prefer
 	}
-	tabs = append(tabs, dimStyle.Render("[+t new tier]"))
-	b.WriteString(strings.Join(tabs, " ") + "\n")
-
-	// Active tier rule controls
-	cur := o.tiers[o.activeTier]
-	strat := cur.Strategy
-	if strat == "" {
-		strat = config.StrategyOrder
-	}
-	res := cur.Reserve
-	if res == "" {
-		res = "off"
-	}
-	pref := cur.Prefer
-	if pref == "" {
-		pref = config.PreferSoonestReset
-	}
-	ruleLine := fmt.Sprintf("%s %s   %s %s",
-		labelStyle.Render("strategy(s):"), badgeStyle.Render(strat),
-		labelStyle.Render("reserve(r):"), badgeStyle.Render(res),
-	)
-	if strat == config.StrategySmart {
-		ruleLine += fmt.Sprintf("   %s %s", labelStyle.Render("prefer(p):"), badgeStyle.Render(pref))
-	}
-	b.WriteString(ruleLine + "\n")
-	b.WriteString(ruleStyle.Render(strings.Repeat("─", inner-2)) + "\n")
-
-	// Candidate member checklist
+	lines := []string{title, dimStyle.Render(rule)}
 	cands := o.candidateMembers(a.cfg)
+	o.cursor = clamp(o.cursor, 0, max(len(cands)-1, 0))
+	first, end := windowRows(len(cands), o.cursor, a.lineBudget()-5)
+	for i := first; i < end; i++ {
+		n := cands[i]
+		r := selectedRow(!o.editingName && i == o.cursor)
+		switch tier := o.tierOf(n); {
+		case tier == o.activeTier:
+			r.add(okStyle, "[x] ")
+		case tier >= 0:
+			r.add(warnStyle, fmt.Sprintf("T%-3d", tier+1))
+		default:
+			r.add(dimStyle, "[ ] ")
+		}
+		col := min(25, max(w/3, 10))
+		r.add(rowStyle, pad(truncate(n, col-1), col))
+		r.add(compactQuotaCell(a, n))
+		lines = append(lines, r.render(w))
+	}
 	if len(cands) == 0 {
-		b.WriteString(dimStyle.Render("No compatible " + o.kind().CommandName() + " providers or accounts yet.\n"))
+		lines = append(lines, "No compatible commands yet")
+	}
+	if a.lineBudget() > 6 {
+		lines = append(lines, dimStyle.Render("Order  ")+o.previewLine())
+	}
+	if o.editingName {
+		lines = append(lines, hints(w, "enter members", "esc back"))
 	} else {
-		o.cursor = clamp(o.cursor, 0, len(cands)-1)
-		maxShow := 10
-		start := 0
-		if o.cursor >= maxShow {
-			start = o.cursor - maxShow + 1
-		}
-		for i := start; i < len(cands) && i < start+maxShow; i++ {
-			m := cands[i]
-			r := row{picked: !o.editingName && i == o.cursor}
-			if r.picked {
-				r.add(rowStyle, "▌ ")
-			} else {
-				r.add(rowStyle, "  ")
-			}
-			inTier := o.tierOf(m)
-			switch {
-			case inTier == o.activeTier:
-				r.add(okStyle, "[✓] ")
-			case inTier >= 0:
-				r.add(warnStyle, fmt.Sprintf("[T%d]", inTier+1))
-				r.add(rowStyle, " ")
-			default:
-				r.add(dimStyle, "[ ] ")
-			}
-			r.add(rowStyle, pad(m, 24))
-			// Live quota hint if available
-			qSt, qTxt := compactQuotaCell(a, m)
-			if qTxt != "-" {
-				r.add(qSt, "  "+pad(qTxt, 14))
-			} else {
-				r.add(dimStyle, "  "+pad(runsOn(a.cfg, m), 14))
-			}
-			b.WriteString(r.render(inner-2) + "\n")
-		}
-		if len(cands) > start+maxShow {
-			b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d more\n", len(cands)-start-maxShow)))
-		}
+		lines = append(lines, hints(w, "space select", "J/K move", "[/] tier", "t add tier", "d remove tier", "n name"), hints(w, "ctrl+s save", "esc cancel", "s strategy", "r reserve", "p prefer"))
 	}
-
-	b.WriteString("\n" + labelStyle.Render("Pipeline: ") + o.previewLine() + "\n\n")
-	hints := []string{"space toggle", "J/K reorder", "[/] tier", "t +tier", "s strategy", "r reserve", "n name", "ctrl+s save", "esc cancel"}
-	if len(o.tiers) > 1 {
-		hints = append(hints[:4], append([]string{"d -tier"}, hints[4:]...)...)
-	}
-	b.WriteString(dimStyle.Render(truncate(strings.Join(hints, "  ·  "), inner-2)))
-
-	_ = os.Stderr
-	return panelStyle.Width(inner).Render(b.String())
+	return strings.Join(lines, "\n")
 }
 
 // compactQuotaCell renders a short quota summary for a provider or account.

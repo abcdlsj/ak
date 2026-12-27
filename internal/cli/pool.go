@@ -245,7 +245,7 @@ func explainPool(ctx context.Context, cfg *config.Config, name string, p config.
 	var wg sync.WaitGroup
 	res := secrets.Default()
 	for _, leaf := range leaves {
-		lp := cfg.Providers[leaf]
+		lp := cfg.ForQuota(cfg.Providers[leaf])
 		wg.Add(1)
 		go func(ln string, lprov config.Provider) {
 			defer wg.Done()

@@ -253,10 +253,7 @@ func cloneModels(m map[string]string) map[string]string {
 
 // Edit saves a change to a provider, renaming it when name differs from orig.
 func Edit(cfg *config.Config, orig, name string, p config.Provider) error {
-	if err := Update(cfg, orig, p); err != nil {
-		return err
-	}
-	return Rename(cfg, orig, name)
+	return EditWithKey(cfg, orig, name, p, "")
 }
 
 // Rename moves a provider to a new name, and so its command to
@@ -264,12 +261,26 @@ func Edit(cfg *config.Config, orig, name string, p config.Provider) error {
 // a codex provider keeps its provider_id, and claude session records are
 // rewritten to the new name.
 func Rename(cfg *config.Config, from, to string) error {
-	p, ok := cfg.Providers[from]
-	if !ok {
+	return EditWithKey(cfg, from, to, cfg.Providers[from], "")
+}
+
+// EditWithKey validates the command and any shared key replacement in one save.
+func EditWithKey(cfg *config.Config, from, to string, p config.Provider, key string) error {
+	if _, ok := cfg.Providers[from]; !ok {
 		return fmt.Errorf("provider %q does not exist", from)
 	}
+	applyKey := func(c *config.Config) {
+		if key != "" && p.Account != "" {
+			a := c.Accounts[p.Account]
+			if key != a.APIKey && key != a.APIKeyRef {
+				a.SetKey(key)
+				a.Secrets = nil
+				c.Accounts[p.Account] = a
+			}
+		}
+	}
 	if from == to {
-		return nil
+		return mutate(cfg, func(c *config.Config) { applyKey(c); c.Providers[from] = p })
 	}
 	if err := config.ValidateName(to); err != nil {
 		return err
@@ -285,6 +296,7 @@ func Rename(cfg *config.Config, from, to string) error {
 		p.AuthKey = ""
 	}
 	err := mutate(cfg, func(c *config.Config) {
+		applyKey(c)
 		delete(c.Providers, from)
 		c.Providers[to] = p
 		if c.Settings.Default == from {

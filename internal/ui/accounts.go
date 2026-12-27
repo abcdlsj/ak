@@ -7,49 +7,73 @@ import (
 	"github.com/abcdlsj/ak/internal/config"
 	"github.com/abcdlsj/ak/internal/core"
 	"github.com/abcdlsj/ak/internal/vendor"
+	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 )
 
-// accountsPage lists what holds a balance, the accounts first, then the
-// providers with an endpoint of their own that a balance source serves;
-// the selected one's card is beside the list, as `ak quota board` draws it.
-// The balances are read the first time the page is shown and again on r.
+// A connection is selectable even when it has no quota source. In particular,
+// an expanded remote reading must never shift the local edit target.
 type accountsPage struct {
-	cursor int
-	wall   bool // full-screen quota card wall mode (toggled with w)
+	cursor    int
+	filter    textinput.Model
+	filtering bool
 }
 
-func newAccountsPage() *accountsPage { return &accountsPage{} }
-
-func (p *accountsPage) title() string     { return "Accounts & Quota" }
-func (p *accountsPage) capturing() bool   { return false }
-func (p *accountsPage) consumesEsc() bool { return p.wall }
-
+func newAccountsPage() *accountsPage {
+	f := textinput.New()
+	f.Prompt = "/ "
+	f.Placeholder = "Connection or command"
+	return &accountsPage{filter: f}
+}
+func (p *accountsPage) title() string     { return "Connections" }
+func (p *accountsPage) capturing() bool   { return p.filtering }
+func (p *accountsPage) consumesEsc() bool { return p.filter.Value() != "" }
 func (p *accountsPage) help() []string {
-	if p.wall {
-		return []string{"w list view", "p new pool", "r refresh", "esc list"}
+	if p.filtering {
+		return []string{"enter keep", "esc clear"}
 	}
-	return []string{"a sign in", "enter renew", "m model", "n provider", "p new pool", "w card wall", "d remove", "r refresh"}
+	return []string{"enter edit", "/ find", "r refresh", "a sign in", "n new command", "l renew"}
 }
-
-// shown reads the balances the first time the page is opened: a key away
-// from the launcher, it is a request for them.
 func (p *accountsPage) shown(a *app) tea.Cmd {
-	if a.quotas.started {
-		a.quotas.reset(a.cfg)
-		return nil
+	if !a.quotas.started {
+		return a.quotas.read(a.cfg)
 	}
-	return a.quotas.read(a.cfg)
+	a.quotas.reset(a.cfg)
+	return nil
 }
-
+func (p *accountsPage) visible(a *app) []*card {
+	var result []*card
+	add := func(name string, isAccount bool, pr config.Provider) {
+		key := holderKey(isAccount, name)
+		c := a.quotas.byKey[key]
+		if c == nil {
+			c = &card{key: key, title: name, p: pr}
+		}
+		q := strings.ToLower(strings.TrimSpace(p.filter.Value()))
+		if q == "" || strings.Contains(strings.ToLower(name+" "+c.sub+" "+usedBy(a.cfg, c)+" "+safeAddress(pr.BaseURL)), q) {
+			result = append(result, c)
+		}
+	}
+	for _, n := range a.cfg.AccountNames() {
+		pr, _ := a.cfg.QuotaProvider(n)
+		add(n, true, pr)
+	}
+	for _, n := range a.cfg.Names() {
+		pr := a.cfg.Providers[n]
+		if pr.Account == "" && !pr.IsPool() {
+			add(n, false, pr)
+		}
+	}
+	return result
+}
 func (p *accountsPage) selected(a *app) (*card, bool) {
-	cards := a.quotas.cards
-	if len(cards) == 0 {
+	list := p.visible(a)
+	if len(list) == 0 {
 		return nil, false
 	}
-	p.cursor = clamp(p.cursor, 0, len(cards)-1)
-	return cards[p.cursor], true
+	p.cursor = clamp(p.cursor, 0, len(list)-1)
+	return list[p.cursor], true
 }
 
 func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
@@ -57,7 +81,29 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 	if !ok {
 		return nil
 	}
+	if p.filtering {
+		switch k.String() {
+		case "esc":
+			p.filter.SetValue("")
+			fallthrough
+		case "enter":
+			p.filtering = false
+			p.filter.Blur()
+			return nil
+		}
+		var cmd tea.Cmd
+		p.filter, cmd = p.filter.Update(msg)
+		p.cursor = 0
+		return cmd
+	}
 	switch k.String() {
+	case "/":
+		p.filtering = true
+		return p.filter.Focus()
+	case "esc":
+		p.filter.SetValue("")
+		p.cursor = 0
+		return nil
 	case "up", "k":
 		p.cursor = max(p.cursor-1, 0)
 		return nil
@@ -69,30 +115,30 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 		p.cursor = 0
 		return nil
 	case "end", "G":
-		p.cursor = max(len(a.quotas.cards)-1, 0)
+		p.cursor = max(len(p.visible(a))-1, 0)
 		return nil
 	case "a":
 		return a.open(newLoginOverlay(vendor.Vendor{}, "", nil))
-	case "w":
-		p.wall = !p.wall
-		return nil
-	case "esc":
-		if p.wall {
-			p.wall = false
-			return nil
-		}
+
 	case "p":
 		return a.open(newPoolEditorOverlay(a.cfg, "", config.KindClaude))
 	case "r":
 		return a.quotas.read(a.cfg)
 	}
 	c, ok := p.selected(a)
+	if k.String() == "n" && (!ok || !strings.HasPrefix(c.key, "account:")) {
+		return a.open(newCreateIntentOverlay(""))
+	}
 	if !ok {
 		return nil
 	}
-	name, isAccount := strings.CutPrefix(c.key, "account:")
+	name := c.title
+	isAccount := strings.HasPrefix(c.key, "account:")
 	if !isAccount {
-		// A provider of its own is edited on the home page.
+		if k.String() == "l" && c.p.UsesEngineLogin() {
+			return a.launch(Selection{Provider: name, SignIn: true})
+		}
+		// An independent command owns its endpoint.
 		if k.String() == "enter" || k.String() == "e" {
 			return a.open(newFormOverlay(EditDraft(a.cfg, name)))
 		}
@@ -101,6 +147,8 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 	v, _ := vendor.Lookup(a.cfg.Accounts[name].Vendor)
 	switch k.String() {
 	case "enter", "e":
+		return a.open(newConnectionForm(name))
+	case "l":
 		return a.open(newLoginOverlay(v, name, nil))
 	case "m":
 		return a.open(newAccountModelOverlay(name, a.cfg.Accounts[name].Model))
@@ -129,102 +177,50 @@ func (p *accountsPage) update(a *app, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (p *accountsPage) view(a *app, width, height int) string {
-	cards := a.quotas.shown()
-	if len(cards) == 0 {
-		return dimStyle.Render("No accounts yet. Press a to sign in to a vendor; its providers then share one key and one balance.")
-	}
-	if p.wall {
-		return p.wallView(a, cards, width, height)
-	}
-	sel, _ := p.selected(a)
-	list := p.list(a, cards, max(width-cardWidth-2, 24), height)
-	if width < cardWidth+28 {
-		return list + "\n" + sel.view(a.spinner.View())
-	}
-	return lipgloss.JoinHorizontal(lipgloss.Top, lipgloss.NewStyle().Width(width-cardWidth-2).Render(list), "  ", sel.view(a.spinner.View()))
-}
-
-func (p *accountsPage) wallView(a *app, cards []*card, width, _ int) string {
-	cols := max(width/(cardWidth+2), 1)
-	spin := a.spinner.View()
-	var rows []string
-	for i := 0; i < len(cards); i += cols {
-		end := min(i+cols, len(cards))
-		var rowCards []string
-		for _, c := range cards[i:end] {
-			rowCards = append(rowCards, c.view(spin))
-		}
-		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top, interleave(rowCards, "  ")...))
-	}
-	return strings.Join(rows, "\n\n")
-}
-
-func interleave(items []string, sep string) []string {
-	if len(items) <= 1 {
-		return items
-	}
-	out := make([]string, 0, len(items)*2-1)
-	for i, s := range items {
-		if i > 0 {
-			out = append(out, sep)
-		}
-		out = append(out, s)
-	}
-	return out
-}
-
-// list is one row per holder: its mark, name, what it is and who uses it,
-// and the fullest window at a glance.
-func (p *accountsPage) list(a *app, cards []*card, width, height int) string {
-	nameW := len("ACCOUNT")
+func (p *accountsPage) view(a *app, w, h int) string {
+	cards := p.visible(a)
+	nw := len("Connection") + 2
 	for _, c := range cards {
-		nameW = max(nameW, lipgloss.Width(c.title))
+		nw = max(nw, lipgloss.Width(c.title)+2)
 	}
-	var b strings.Builder
-	b.WriteString(headStyle.Render(fmt.Sprintf("    %-*s  %-6s  %s", nameW, "ACCOUNT", "LEFT", "FOR")) + "\n")
-	rows := len(cards)
-	if height > 3 {
-		rows = max(height-2, 3)
+	nw = min(nw, max(w/3, 8))
+	header := headStyle.Render("  " + pad(truncate("Connection", nw-1), nw) + "Quota left / reset")
+	if p.filtering || p.filter.Value() != "" {
+		p.filter.Width = max(1, w-4)
+		header = p.filter.View()
 	}
-	start := 0
-	if p.cursor >= rows {
-		start = p.cursor - rows + 1
+	if len(cards) == 0 {
+		return header + "\n" + dimStyle.Render("No connections · a sign in · n new")
 	}
-	for i := start; i < len(cards) && i < start+rows; i++ {
-		c := cards[i]
-		r := row{picked: i == p.cursor}
-		if r.picked {
-			r.add(rowStyle, "▌ ")
-		} else {
-			r.add(rowStyle, "  ")
+	c, _ := p.selected(a)
+	var lines []string
+	if h > 2 || p.filtering {
+		lines = append(lines, header)
+	}
+	detail := clamp(h-len(lines)-2, 0, 2)
+	first, end := windowRows(len(cards), p.cursor, h-len(lines)-detail)
+	for i := first; i < end; i++ {
+		r := selectedRow(i == p.cursor)
+		v := cards[i]
+		r.add(rowStyle, pad(truncate(v.title, nw-1), nw))
+		r.add(quotaLine(v, a.spinner.View(), w-2-nw))
+		lines = append(lines, r.render(w))
+	}
+	if detail > 0 {
+		pr := c.p
+		if strings.HasPrefix(c.key, "account:") {
+			pr, _ = a.cfg.AccountProvider(c.title)
 		}
-		st, mark := holderMark(a.cfg, c)
-		r.add(st, mark)
-		r.add(rowStyle, " "+pad(c.title, nameW)+"  ")
-		r.add(fullest(c, a.spinner.View()))
-		r.add(dimStyle, "  "+truncate(usedBy(a.cfg, c), max(width-nameW-16, 8)))
-		b.WriteString(r.render(width) + "\n")
+		label := keySummary(pr)
+		if pr.UsesEngineLogin() {
+			label = authSummary(a.cfg, pr)
+		}
+		lines = append(lines, label+"   "+dimStyle.Render(usedBy(a.cfg, c)))
 	}
-	if len(cards) > start+rows {
-		b.WriteString(dimStyle.Render(fmt.Sprintf("  … %d more", len(cards)-start-rows)))
+	if detail > 1 {
+		lines = append(lines, quotaTarget(c.p))
 	}
-	return b.String()
-}
-
-// holderMark is green when a reading came back, red when it failed or the
-// account has no key, dim until then.
-func holderMark(cfg *config.Config, c *card) (lipgloss.Style, string) {
-	if name, ok := strings.CutPrefix(c.key, "account:"); ok && !cfg.Accounts[name].HasKey() {
-		return errStyle, "●"
-	}
-	switch {
-	case !c.read:
-		return dimStyle, "·"
-	case c.q.Error != "":
-		return errStyle, "●"
-	}
-	return okStyle, "●"
+	return strings.Join(lines, "\n")
 }
 
 // fullest is the share left of the holder's tightest window, coloured, six
@@ -258,7 +254,7 @@ func fullest(c *card, spin string) (lipgloss.Style, string) {
 func usedBy(cfg *config.Config, c *card) string {
 	name, ok := strings.CutPrefix(c.key, "account:")
 	if !ok {
-		return "own endpoint"
+		return c.p.Kind.CommandName() + "  " + safeAddress(c.p.BaseURL)
 	}
 	users := cfg.UsersOf(name)
 	if len(users) == 0 {

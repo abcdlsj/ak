@@ -42,7 +42,7 @@ func TestBoardCardsFit(t *testing.T) {
 	b.Update(tea.WindowSizeMsg{Width: 140, Height: 60})
 	soon := time.Now().Add(2*time.Hour + 14*time.Minute)
 	bal, used, limit := 14.47, 5.53, 20.0
-	b.Update(quotaReadMsg{"account:goat", quota.Quota{Windows: []quota.Window{
+	b.Update(quotaReadMsg{key: "account:goat", q: quota.Quota{Windows: []quota.Window{
 		{Name: "5h", Used: 42, Resets: &soon}, {Name: "weekly", Used: 100},
 	}, Balance: &bal, Used: &used, Limit: &limit, Currency: "USD"}})
 	view := b.View()

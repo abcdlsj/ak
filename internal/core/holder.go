@@ -38,7 +38,10 @@ func Holders(cfg *config.Config, names []string) ([]Holder, error) {
 		}
 	}
 	if len(names) == 0 {
-		names = append(cfg.AccountNames(), cfg.Names()...)
+		for _, name := range cfg.AccountNames() {
+			add(&accounts, "account:"+name, name)
+		}
+		names = cfg.Names()
 	}
 	for _, n := range names {
 		p, isProvider := cfg.Providers[n]
@@ -58,7 +61,7 @@ func Holders(cfg *config.Config, names []string) ([]Holder, error) {
 	}
 	out := make([]Holder, 0, len(accounts)+len(own))
 	for _, a := range accounts {
-		p, ok := cfg.AccountProvider(a)
+		p, ok := cfg.QuotaProvider(a)
 		if !ok {
 			continue
 		}

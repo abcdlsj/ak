@@ -31,6 +31,8 @@ type actionMenuOverlay struct {
 func newActionMenuOverlay(a *app, name string) *actionMenuOverlay {
 	p := a.cfg.Providers[name]
 	items := []menuItem{
+		{key: "e", label: "Edit", desc: "endpoint, key, model or pool", action: func(a *app) tea.Cmd { return a.editCommand(name) }},
+		{key: "i", label: "Inspect", desc: "model, quota and routing", action: func(a *app) tea.Cmd { return a.open(&infoOverlay{name: name}) }},
 		{
 			key: "c", label: "Check live health", desc: "send a minimal probe request",
 			action: func(a *app) tea.Cmd { return a.checkProvider(name) },
@@ -93,6 +95,9 @@ func newActionMenuOverlay(a *app, name string) *actionMenuOverlay {
 			},
 		},
 	}
+	if p.Account != "" {
+		items = append(items[:1], append([]menuItem{{key: "o", label: "Shared connection", desc: "addresses, key and quota for " + p.Account, action: func(a *app) tea.Cmd { return a.open(newConnectionForm(p.Account)) }}}, items[1:]...)...)
+	}
 	return &actionMenuOverlay{title: "Actions · " + name, items: items}
 }
 
@@ -120,26 +125,23 @@ func (o *actionMenuOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-func (o *actionMenuOverlay) view(_ *app, width int) string {
-	inner := min(max(width-8, 46), 72)
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(o.title) + "\n\n")
-	for i, it := range o.items {
-		r := row{picked: i == o.cursor}
-		if r.picked {
-			r.add(rowStyle, "▌ ")
-		} else {
-			r.add(rowStyle, "  ")
+func menuLines(a *app, w int, title string, items []menuItem, cur int) string {
+	lines := []string{titleStyle.Render(title)}
+	first, end := windowRows(len(items), cur, a.bodyHeight())
+	for i := first; i < end; i++ {
+		item := items[i]
+		r := selectedRow(i == cur)
+		r.add(badgeStyle, item.key+"  ")
+		r.add(rowStyle, pad(item.label, 24))
+		if w >= 54 {
+			r.add(dimStyle, " "+item.desc)
 		}
-		if it.key != "" {
-			r.add(badgeStyle, "["+it.key+"] ")
-		}
-		r.add(rowStyle, pad(it.label, 24))
-		r.add(dimStyle, " "+it.desc)
-		b.WriteString(r.render(inner-2) + "\n")
+		lines = append(lines, r.render(w))
 	}
-	b.WriteString("\n" + dimStyle.Render("enter choose  ·  esc close"))
-	return panelStyle.Width(inner).Render(b.String())
+	return strings.Join(append(lines, hints(w, "enter select", "esc back")), "\n")
+}
+func (o *actionMenuOverlay) view(a *app, w int) string {
+	return menuLines(a, w, o.title, o.items, o.cursor)
 }
 
 // newIntentOverlay lets the user choose between the 3 clear creation paths
@@ -156,7 +158,7 @@ func newCreateIntentOverlay(defaultKind config.Kind) *newIntentOverlay {
 	return &newIntentOverlay{
 		items: []menuItem{
 			{
-				key: "1", label: "Vendor / API provider", desc: "connect a vendor account or custom endpoint + API key",
+				key: "1", label: "API connection", desc: "connect a vendor account or custom endpoint + API key",
 				action: func(a *app) tea.Cmd {
 					d := NewDraft("")
 					d.Kind = string(defaultKind)
@@ -164,16 +166,16 @@ func newCreateIntentOverlay(defaultKind config.Kind) *newIntentOverlay {
 				},
 			},
 			{
-				key: "2", label: "Native OAuth account", desc: "isolated claude / codex / pi / agy login directory",
+				key: "2", label: "Engine login", desc: "isolated claude / codex / pi / agy login directory",
 				action: func(a *app) tea.Cmd {
 					d := NewDraft("")
 					d.Kind = string(defaultKind)
 					d.Native = true
-					return a.open(&formOverlay{draft: d, picking: false})
+					return a.open(newFormOverlay(d))
 				},
 			},
 			{
-				key: "3", label: "Multi-tier routing pool", desc: "combine accounts with smart quota switching & fallbacks",
+				key: "3", label: "Pool", desc: "combine accounts with smart quota switching & fallbacks",
 				action: func(a *app) tea.Cmd {
 					return a.open(newPoolEditorOverlay(a.cfg, "", defaultKind))
 				},
@@ -206,25 +208,8 @@ func (o *newIntentOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-func (o *newIntentOverlay) view(_ *app, width int) string {
-	inner := min(max(width-8, 50), 76)
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("New target") + "\n")
-	b.WriteString(dimStyle.Render("Choose what you want to add:") + "\n\n")
-	for i, it := range o.items {
-		r := row{picked: i == o.cursor}
-		if r.picked {
-			r.add(rowStyle, "▌ ")
-		} else {
-			r.add(rowStyle, "  ")
-		}
-		r.add(badgeStyle, "["+it.key+"] ")
-		r.add(rowStyle, pad(it.label, 24))
-		r.add(dimStyle, " "+it.desc)
-		b.WriteString(r.render(inner-2) + "\n")
-	}
-	b.WriteString("\n" + dimStyle.Render("enter / 1-3 choose  ·  esc cancel"))
-	return panelStyle.Width(inner).Render(b.String())
+func (o *newIntentOverlay) view(a *app, w int) string {
+	return menuLines(a, w, "New command", o.items, o.cursor)
 }
 
 // welcomeOverlay is shown on first launch when no providers are configured yet,
@@ -251,24 +236,7 @@ func newWelcomeOverlay() *welcomeOverlay {
 			w.sources = append(w.sources, "pi models.json (`ak import --from pi`)")
 		}
 	}
-	w.items = []menuItem{
-		{
-			key: "1", label: "Add a provider / vendor", desc: "sign in to a vendor or paste an API key",
-			action: func(a *app) tea.Cmd { return a.open(newFormOverlay(NewDraft(""))) },
-		},
-		{
-			key: "2", label: "Add a native OAuth account", desc: "isolated claude, codex, pi or agy login",
-			action: func(a *app) tea.Cmd {
-				d := NewDraft("")
-				d.Native = true
-				return a.open(&formOverlay{draft: d, picking: false})
-			},
-		},
-		{
-			key: "3", label: "Skip to dashboard", desc: "explore ak first (press n anytime to add)",
-			action: func(a *app) tea.Cmd { return nil },
-		},
-	}
+	w.items = newCreateIntentOverlay(config.KindClaude).items
 	return w
 }
 
@@ -296,32 +264,14 @@ func (o *welcomeOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-func (o *welcomeOverlay) view(_ *app, width int) string {
-	inner := min(max(width-8, 52), 78)
-	var b strings.Builder
-	b.WriteString(titleStyle.Render("Welcome to ak") + "\n")
-	b.WriteString(dimStyle.Render("Parallel launcher & multi-account quota router for AI coding CLIs") + "\n\n")
+func (o *welcomeOverlay) view(a *app, w int) string {
+	title := "New command"
 	if len(o.engines) > 0 {
-		b.WriteString(labelStyle.Render("Detected engines: ") + okStyle.Render(strings.Join(o.engines, ", ")) + "\n")
+		title += "   " + strings.Join(o.engines, "  ")
 	}
+	s := menuLines(a, w, title, o.items, o.cursor)
 	if len(o.sources) > 0 {
-		b.WriteString(labelStyle.Render("Importable configs: ") + badgeStyle.Render(strings.Join(o.sources, " · ")) + "\n")
+		s += "\n" + dimStyle.Render("Import  "+strings.Join(o.sources, " · "))
 	}
-	if len(o.engines) > 0 || len(o.sources) > 0 {
-		b.WriteString("\n")
-	}
-	for i, it := range o.items {
-		r := row{picked: i == o.cursor}
-		if r.picked {
-			r.add(rowStyle, "▌ ")
-		} else {
-			r.add(rowStyle, "  ")
-		}
-		r.add(badgeStyle, "["+it.key+"] ")
-		r.add(rowStyle, pad(it.label, 28))
-		r.add(dimStyle, " "+it.desc)
-		b.WriteString(r.render(inner-2) + "\n")
-	}
-	b.WriteString("\n" + dimStyle.Render("enter / 1-3 choose  ·  esc dismiss"))
-	return panelStyle.Width(inner).Render(b.String())
+	return s
 }

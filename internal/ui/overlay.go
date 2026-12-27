@@ -1,136 +1,12 @@
 package ui
 
 import (
-	"fmt"
-	"os"
 	"strings"
 
-	"github.com/abcdlsj/ak/internal/config"
 	"github.com/abcdlsj/ak/internal/core"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 )
-
-// formOverlay adds or edits a provider with the same form as `ak add` and
-// `ak edit`. A new provider is first asked its engine and what it runs on;
-// choosing a vendor signs in to it before the form.
-type formOverlay struct {
-	draft *Draft
-	form  *huh.Form
-	// picking is set while a new provider's engine and account are asked,
-	// before the main form.
-	picking bool
-}
-
-func newFormOverlay(d *Draft) *formOverlay {
-	return &formOverlay{draft: d, picking: d.IsNew()}
-}
-
-func (o *formOverlay) init(a *app) tea.Cmd { return o.build(a).Init() }
-
-func (o *formOverlay) build(a *app) *huh.Form {
-	if o.form == nil {
-		f := o.draft.PickForm(a.cfg)
-		if !o.picking {
-			f = o.draft.Form(a.cfg)
-		}
-		o.form = f.WithWidth(min(a.contentWidth(), 80)).WithShowHelp(true)
-	}
-	return o.form
-}
-
-func (o *formOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
-	f := o.build(a)
-	if k, ok := msg.(tea.KeyMsg); ok {
-		switch k.String() {
-		case "esc", "ctrl+c":
-			return true, a.notify("cancelled", false)
-		case "ctrl+s":
-			// Save from any field, without stepping through the rest. While
-			// picking there is nothing to save yet.
-			if !o.picking {
-				return o.save(a)
-			}
-		}
-	}
-	m, cmd := f.Update(msg)
-	if nf, ok := m.(*huh.Form); ok {
-		o.form = nf
-	}
-	switch o.form.State {
-	case huh.StateAborted:
-		return true, a.notify("cancelled", false)
-	case huh.StateCompleted:
-		if o.picking {
-			return o.picked(a)
-		}
-		return o.save(a)
-	}
-	return false, cmd
-}
-
-// picked moves on from the pick step: to the form, or first to signing in
-// to the vendor chosen, after which the form follows on the new account.
-func (o *formOverlay) picked(a *app) (bool, tea.Cmd) {
-	o.picking, o.form = false, nil
-	o.draft.ApplyPick(a.cfg)
-	v, ok := o.draft.SignInFirst()
-	if !ok {
-		return false, o.init(a)
-	}
-	return false, a.open(newLoginOverlay(v, v.ID, func(a *app, account string) tea.Cmd {
-		o.draft.UseAccount(a.cfg, account)
-		return a.open(o)
-	}))
-}
-
-// save stores the draft; on a rejected change the form stays open so nothing
-// typed is lost.
-func (o *formOverlay) save(a *app) (bool, tea.Cmd) {
-	p := o.draft.Provider()
-	var err error
-	if o.draft.IsNew() {
-		if o.draft.Name, err = core.NameFor(a.cfg, o.draft.Name, p); err == nil {
-			p = o.draft.Finalize(o.draft.Name)
-			err = core.Add(a.cfg, o.draft.Name, p)
-		}
-	} else {
-		p = o.draft.Finalize(o.draft.Name)
-		err = core.Edit(a.cfg, o.draft.Orig(), o.draft.Name, p)
-	}
-	if err != nil {
-		if o.form.State != huh.StateNormal {
-			// A finished huh form ignores input; rebuild it from the draft.
-			o.form = nil
-			return false, tea.Batch(o.init(a), a.notify(err.Error(), true))
-		}
-		return false, a.notify(err.Error(), true)
-	}
-	if dir := p.HomeDir(); dir != "" {
-		if mkErr := os.MkdirAll(config.ExpandHome(dir), 0o700); mkErr != nil {
-			return false, a.notify(mkErr.Error(), true)
-		}
-	}
-	// Leave the cursor on what was just saved.
-	a.home().focus(a.cfg, o.draft.Name)
-	return true, a.sync()
-}
-
-func (o *formOverlay) view(a *app, width int) string {
-	head := "Add provider"
-	if !o.draft.IsNew() {
-		head = "Edit " + o.draft.Orig()
-	}
-	if acc := o.draft.Account; acc != "" && !o.picking {
-		head += "  ·  on " + accountSummary(a.cfg, acc)
-	}
-	hint := "↑/↓ move  ·  ←/→ change  ·  ctrl+s save  ·  esc cancel"
-	if o.picking {
-		hint = "enter next  ·  esc cancel"
-	}
-	return section(head, width) + "\n\n" + o.build(a).View() + "\n" + dimStyle.Render(hint)
-}
 
 // confirmOverlay asks a yes/no question before a destructive action.
 type confirmOverlay struct {
@@ -157,7 +33,7 @@ func (o *confirmOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 }
 
 func (o *confirmOverlay) view(a *app, width int) string {
-	return panelStyle.Render(warnStyle.Render(o.question) + "\n\n" + dimStyle.Render("y confirm  ·  n / esc cancel"))
+	return warnStyle.Render(o.question) + "\n" + hints(width, "y confirm", "esc cancel")
 }
 
 // pickOverlay chooses a variant before launching.
@@ -197,103 +73,77 @@ func (o *pickOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 	return false, nil
 }
 
-func (o *pickOverlay) view(a *app, width int) string {
-	var b strings.Builder
-	b.WriteString(fmt.Sprintf("Launch %s%s with\n\n", a.cfg.Settings.Prefix, o.provider))
-	for i, v := range o.options {
-		label := v
-		if v == "" {
+func (o *pickOverlay) view(a *app, w int) string {
+	lines := []string{titleStyle.Render("Run  " + o.provider)}
+	first, end := windowRows(len(o.options), o.cursor, a.bodyHeight())
+	for i := first; i < end; i++ {
+		label := o.options[i]
+		if label == "" {
 			label = "default"
 		}
-		if i == o.cursor {
-			b.WriteString(pickStyle.Render("▌ "+label) + "\n")
-		} else {
-			b.WriteString("  " + label + "\n")
-		}
+		r := selectedRow(i == o.cursor)
+		r.add(rowStyle, label)
+		lines = append(lines, r.render(w))
 	}
-	b.WriteString("\n" + dimStyle.Render("enter launch  ·  esc back"))
-	return panelStyle.Render(b.String())
+	return strings.Join(append(lines, hints(w, "enter launch", "esc back")), "\n")
 }
 
-// helpOverlay shows the active page's and global keyboard shortcuts.
-type helpOverlay struct {
-	page int
-}
+type helpOverlay struct{ page, scroll int }
 
-func newHelpOverlay(page int) *helpOverlay {
-	return &helpOverlay{page: page}
-}
-
+func newHelpOverlay(page int) *helpOverlay { return &helpOverlay{page: page} }
 func (o *helpOverlay) update(_ *app, msg tea.Msg) (bool, tea.Cmd) {
-	k, ok := msg.(tea.KeyMsg)
-	if !ok {
-		return false, nil
-	}
-	switch k.String() {
-	case "?", "esc", "enter", "q", "ctrl+c":
-		return true, nil
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "down", "j":
+			o.scroll++
+		case "up", "k":
+			o.scroll = max(0, o.scroll-1)
+		case "?", "esc", "enter", "q", "ctrl+c":
+			return true, nil
+		}
 	}
 	return false, nil
 }
-
-func (o *helpOverlay) view(a *app, width int) string {
-	type shortcut struct{ key, desc string }
-	var title string
-	var items []shortcut
+func scrollText(a *app, title, body string, offset *int) string {
+	lines := strings.Split(strings.TrimSpace(body), "\n")
+	h := a.bodyHeight()
+	*offset = clamp(*offset, 0, max(0, len(lines)-h))
+	foot := "esc back"
+	if len(lines) > h {
+		foot = "↑↓ scroll    " + foot
+	}
+	return titleStyle.Render(title) + "\n" + strings.Join(lines[*offset:min(len(lines), *offset+h)], "\n") + "\n" + dimStyle.Render(foot)
+}
+func (o *helpOverlay) view(a *app, w int) string {
+	var body string
 	switch o.page {
+	case pageHome:
+		body = `enter   Run          v  Choose variant
+e       Edit endpoint, key and model
+o       Edit shared connection and quota
+i       Inspect details and pool routing
+/       Find         ←→ Filter by engine
+n       New          p  New pool
+b       Bind here    x  More actions
+c       Run live health check
+l       Sign in      r  Refresh
+d       Delete       s  Sync commands
+*       Set initial selection`
 	case pageAccounts:
-		title = "Accounts shortcuts"
-		items = []shortcut{
-			{"↑/↓, j/k", "move selection"},
-			{"a", "sign in to a vendor"},
-			{"enter / e", "sign in again (or edit standalone provider)"},
-			{"m", "set or clear an account's plan model"},
-			{"n", "add a provider on the selected account"},
-			{"d", "remove an account"},
-			{"r", "refresh all balances and quotas"},
-		}
+		body = `enter   Edit connection, addresses and keys
+/       Find a connection or command
+a       New sign-in   l  Renew login
+n       Add a command using this connection
+m       Plan model    r  Refresh quotas
+d       Delete unused connection`
 	case pageUsage:
-		title = "Usage shortcuts"
-		items = []shortcut{
-			{"[ / ] or ←/→", "switch window (7d, 30d, 90d, all)"},
-			{"↑/↓, j/k", "move provider selection"},
-			{"enter", "drill down into selected provider"},
-			{"esc", "back to all providers"},
-			{"r", "rescan session logs"},
-		}
-	default:
-		title = "Launch shortcuts"
-		items = []shortcut{
-			{"enter / 1-9", "launch selected or numbered provider"},
-			{"↑/↓, j/k", "move selection"},
-			{"/", "filter by name, model, account or host"},
-			{"a / e / d", "add, edit or delete provider"},
-			{"*", "toggle default provider"},
-			{"c", "live health check on selected provider"},
-			{"l", "sign in to account or native provider"},
-			{"r", "refresh health, usage and selected quota"},
-			{"s", "sync ak-* shims"},
-		}
+		body = `←→      Change date range
+enter   Show models for a command
+esc     All commands
+r       Rescan session logs`
 	}
-	global := []shortcut{
-		{"tab / shift+tab", "switch page (Launch, Accounts, Usage)"},
-		{"u", "jump to Usage"},
-		{"?", "toggle this help"},
-		{"esc", "clear filter / return to Launch"},
-		{"q / ctrl+c", "quit"},
-	}
-
-	var b strings.Builder
-	b.WriteString(titleStyle.Render(title) + "\n\n")
-	for _, s := range items {
-		b.WriteString(fmt.Sprintf("  %-18s %s\n", badgeStyle.Render(s.key), s.desc))
-	}
-	b.WriteString("\n" + headStyle.Render("GLOBAL") + "\n\n")
-	for _, s := range global {
-		b.WriteString(fmt.Sprintf("  %-18s %s\n", badgeStyle.Render(s.key), s.desc))
-	}
-	b.WriteString("\n" + dimStyle.Render("press ?, enter or esc to close"))
-	return panelStyle.Width(min(max(width-4, 40), 72)).Render(b.String())
+	body += "\n1 2 3   Switch view   tab  Next view\nq       Quit          ak board  Full charts"
+	return scrollText(a, a.pages[o.page].title()+" shortcuts", body, &o.scroll)
 }
 
 // accountModelOverlay edits an account's plan model without touching its key.
@@ -345,8 +195,9 @@ func (o *accountModelOverlay) update(a *app, msg tea.Msg) (bool, tea.Cmd) {
 
 func (o *accountModelOverlay) view(_ *app, width int) string {
 	var b strings.Builder
-	b.WriteString(titleStyle.Render("Plan model for "+o.account) + "\n\n")
-	b.WriteString(o.input.View() + "\n\n")
-	b.WriteString(dimStyle.Render("Every engine on this account uses this model unless overridden.\nenter save  ·  esc cancel"))
-	return panelStyle.Width(min(max(width-4, 40), 68)).Render(b.String())
+	o.input.Width = max(width-10, 1)
+	b.WriteString(titleStyle.Render("Plan model for "+o.account) + "\n")
+	b.WriteString(o.input.View() + "\n")
+	b.WriteString(hints(width, "enter save", "esc cancel"))
+	return b.String()
 }

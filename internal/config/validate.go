@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -222,12 +223,30 @@ func ValidateAccountName(name string) error {
 	return nil
 }
 
+// ValidEndpoint accepts an HTTP API base without embedded credentials.
+func ValidEndpoint(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil && u.RawQuery == "" && u.Fragment == ""
+}
+
 func validateAccount(name string, a Account) error {
 	if err := ValidateAccountName(name); err != nil {
 		return err
 	}
-	if _, ok := vendor.Lookup(a.Vendor); !ok {
+	v, ok := vendor.Lookup(a.Vendor)
+	if !ok {
 		return fmt.Errorf("account %q has unknown vendor %q; `ak preset list` lists them", name, a.Vendor)
+	}
+	for proto, base := range a.Endpoints {
+		if _, ok := v.EndpointFor(proto); !ok || !ValidEndpoint(base) {
+			return fmt.Errorf("account %q has an invalid %s endpoint", name, proto)
+		}
+	}
+	if a.QuotaBaseURL != "" && !ValidEndpoint(a.QuotaBaseURL) {
+		return fmt.Errorf("account %q has an invalid quota base URL", name)
+	}
+	if err := validateQuota(name, a.Quota); err != nil {
+		return err
 	}
 	if a.APIKey != "" && a.APIKeyRef != "" {
 		return fmt.Errorf("account %q sets both a key and api_key_ref; only one is allowed", name)

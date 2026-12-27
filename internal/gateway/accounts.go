@@ -42,7 +42,7 @@ func (s *Server) Quotas(ctx context.Context, accounts []string) []quota.Quota {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			p, ok := cfg.AccountProvider(a)
+			p, ok := cfg.QuotaProvider(a)
 			if !ok {
 				out[i] = quota.Quota{Provider: a, Error: "unknown vendor"}
 				return

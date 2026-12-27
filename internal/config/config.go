@@ -360,6 +360,8 @@ type Provider struct {
 	// Env holds arbitrary extra environment variables. Merged last, it can
 	// override derived keys.
 	Env map[string]string `toml:"env,omitempty"`
+	// QuotaIssue prevents a request with ambiguous credentials.
+	QuotaIssue string `toml:"-" json:"-"`
 	// Quota names the balance source to query: a built-in or quota.d plugin
 	// id (deepseek, kimi, zhipu, newapi, …) or "off" to disable. Empty
 	// auto-detects from the endpoint host.

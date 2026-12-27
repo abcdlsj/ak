@@ -18,7 +18,34 @@ func SetAccount(cfg *config.Config, name string, a config.Account) error {
 		return fmt.Errorf("account %q is on %s and used by %s; sign in to %s under another name",
 			name, old.Vendor, strings.Join(cfg.UsersOf(name), ", "), a.Vendor)
 	}
-	return mutate(cfg, func(c *config.Config) { c.Accounts[name] = a })
+	return saveAccount(cfg, name, a, nil)
+}
+
+// EditConnection applies endpoint overrides and connection changes together.
+// Strip inherited values against the old account before resolving the new one.
+func EditConnection(cfg *config.Config, name string, a config.Account, endpoints map[string]string) error {
+	if cur, ok := cfg.Accounts[name]; !ok || cur.Vendor != a.Vendor {
+		return fmt.Errorf("unknown connection %q", name)
+	}
+	for n := range endpoints {
+		if cfg.Providers[n].Account != name {
+			return fmt.Errorf("%q does not use %q", n, name)
+		}
+	}
+	return saveAccount(cfg, name, a, endpoints)
+}
+
+func saveAccount(cfg *config.Config, name string, a config.Account, endpoints map[string]string) error {
+	return mutate(cfg, func(c *config.Config) {
+		for _, n := range cfg.UsersOf(name) {
+			p := cfg.Stored(cfg.Providers[n])
+			if endpoint, ok := endpoints[n]; ok {
+				p.BaseURL = endpoint
+			}
+			c.Providers[n] = p
+		}
+		c.Accounts[name] = a
+	})
 }
 
 // RemoveAccount deletes an account no provider runs on.
@@ -63,6 +90,9 @@ func RenameAccount(cfg *config.Config, from, to string) error {
 // own secrets: the old ones belonged to the old key.
 func SignIn(cfg *config.Config, name, vendorID string, c login.Credentials) error {
 	a := cfg.Accounts[name]
+	if a.Vendor != "" && a.Vendor != vendorID {
+		a = config.Account{}
+	}
 	a.Vendor = vendorID
 	a.SetKey(c.Key)
 	a.Secrets = c.Secrets

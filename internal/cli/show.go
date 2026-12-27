@@ -393,7 +393,7 @@ func reachCell(state string) string {
 
 func buildShowAccount(cfg *config.Config, name string) showReport {
 	a := cfg.Accounts[name]
-	v, _ := vendor.Lookup(a.Vendor)
+	v, _ := cfg.Vendor(config.Provider{Account: name})
 	var eps []accountEndpoint
 	for _, proto := range v.EndpointProtocols() {
 		if e, ok := v.EndpointFor(proto); ok {

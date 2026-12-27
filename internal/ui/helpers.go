@@ -12,7 +12,10 @@ import (
 // truncate cuts s to n display cells, measuring wide characters and ANSI
 // sequences correctly.
 func truncate(s string, n int) string {
-	if n <= 1 || ansi.StringWidth(s) <= n {
+	if n <= 0 {
+		return ""
+	}
+	if ansi.StringWidth(s) <= n {
 		return s
 	}
 	return ansi.Truncate(s, n, "…")
@@ -73,4 +76,37 @@ func (r *row) render(width int) string {
 		line += pickStyle.Render(strings.Repeat(" ", gap))
 	}
 	return line
+}
+
+// Keep complete key hints. A half-visible shortcut is not actionable.
+func hints(w int, items ...string) string {
+	var line string
+	for _, item := range items {
+		key, desc, _ := strings.Cut(item, " ")
+		part := badgeStyle.Render(key) + dimStyle.Render(" "+desc)
+		if line != "" {
+			part = "   " + part
+		}
+		if lipgloss.Width(line+part) <= w {
+			line += part
+		}
+	}
+	return line
+}
+
+// windowRows follows the cursor without adding empty rows below a short list.
+func windowRows(n, cur, limit int) (int, int) {
+	limit = max(limit, 1)
+	start := clamp(cur-limit/2, 0, max(n-limit, 0))
+	return start, min(start+limit, n)
+}
+
+func selectedRow(selected bool) *row {
+	r := &row{picked: selected}
+	marker := "  "
+	if selected {
+		marker = "› "
+	}
+	r.add(badgeStyle, marker)
+	return r
 }

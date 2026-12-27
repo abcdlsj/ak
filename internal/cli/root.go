@@ -102,6 +102,7 @@ Run with no arguments to open the launcher.`,
 	)...)
 	root.AddCommand(withGroup("inspect",
 		newQuotaCmd(),
+		newBoardCmd(),
 		newUsageCmd(),
 		newCheckCmd(),
 		newDoctorCmd(),

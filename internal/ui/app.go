@@ -1,5 +1,5 @@
 // Package ui is ak's TUI: a home page that launches and edits providers, the
-// Accounts and Usage pages a key away from it, and modal overlays (forms,
+// Connections and Usage pages a key away from it, and inline forms (edits,
 // sign-ins, confirmations, pickers).
 package ui
 
@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -41,7 +42,7 @@ func RunUI(cfg *config.Config, focus string) (Selection, error) {
 	if focus != "" {
 		a.home().focus(cfg, focus)
 	}
-	final, err := tea.NewProgram(a, tea.WithAltScreen()).Run()
+	final, err := tea.NewProgram(a).Run()
 	if err != nil {
 		return Selection{}, err
 	}
@@ -121,6 +122,7 @@ type app struct {
 	width, height int
 	selection     Selection
 	quitting      bool
+	savedName     string
 }
 
 // flash is a transient status line message.
@@ -192,9 +194,9 @@ func newApp(cfg *config.Config) *app {
 func (a *app) home() *providersPage { return a.pages[pageHome].(*providersPage) }
 
 func (a *app) Init() tea.Cmd {
-	cmds := []tea.Cmd{a.loadUsage(), a.loadStatuses(), a.spinner.Tick, a.poolStatsTick(), a.refreshRoutes()}
+	cmds := []tea.Cmd{a.loadStatuses(), a.spinner.Tick, a.poolStatsTick(), a.refreshRoutes()}
 	// With nothing configured, open the discovery & onboarding overlay.
-	if len(a.cfg.Providers) == 0 {
+	if len(a.cfg.Providers) == 0 && len(a.cfg.Accounts) == 0 {
 		cmds = append(cmds, a.open(newWelcomeOverlay()))
 	} else {
 		cmds = append(cmds, a.quotas.read(a.cfg))
@@ -202,13 +204,19 @@ func (a *app) Init() tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// loadUsage rescans the logs; after the first scan only new bytes are read.
+func (a *app) snapshot() *config.Config {
+	// Core edits replace maps rather than mutating the previous snapshot.
+	c := *a.cfg
+	return &c
+}
+
+// loadUsage rescans logs. After the first scan only new bytes are read.
 func (a *app) loadUsage() tea.Cmd {
 	if a.usage.loading {
 		return nil
 	}
 	a.usage.loading = true
-	cfg := a.cfg
+	cfg := a.snapshot()
 	return func() tea.Msg {
 		rows, err := usage.Load(cfg)
 		agy := map[int][]usage.AgyActivity{}
@@ -236,7 +244,7 @@ func (a *app) refineUsage() tea.Cmd {
 	if !hasRemoteAccounts(a.cfg) {
 		return nil
 	}
-	cfg := a.cfg
+	cfg := a.snapshot()
 	rows := a.usage.rows
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -261,7 +269,7 @@ func (a *app) checkProvider(name string) tea.Cmd {
 	}
 	prev.checking = true
 	a.checks[name] = prev
-	cfg := a.cfg
+	cfg := a.snapshot()
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
@@ -334,7 +342,7 @@ func (a *app) loadPoolStats() tea.Cmd {
 // refreshRoutes asks the remote services what their names answer with, when
 // what is known is old enough to be worth asking again.
 func (a *app) refreshRoutes() tea.Cmd {
-	cfg, known := a.cfg, a.routes
+	cfg, known := a.snapshot(), a.routes
 	if !known.Stale() {
 		return nil
 	}
@@ -345,7 +353,7 @@ func (a *app) refreshRoutes() tea.Cmd {
 }
 
 func (a *app) loadStatuses() tea.Cmd {
-	cfg := a.cfg
+	cfg := a.snapshot()
 	return func() tea.Msg { return statusesMsg(core.Statuses(cfg)) }
 }
 
@@ -355,7 +363,7 @@ func (a *app) notify(text string, isErr bool) tea.Cmd {
 
 // sync regenerates the commands after a config change and refreshes health.
 func (a *app) sync() tea.Cmd {
-	cfg := a.cfg
+	cfg := a.snapshot()
 	return tea.Sequence(
 		func() tea.Msg {
 			rep, err := core.Sync(cfg, false)
@@ -374,6 +382,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.width, a.height = msg.Width, msg.Height
+		if o, ok := a.overlay.(interface{ hide() }); ok {
+			o.hide()
+		}
 	case usageLoadedMsg:
 		a.usage = usageState{rows: msg.rows, agy: msg.agy, err: msg.err, loaded: true}
 		if msg.err == nil {
@@ -429,6 +440,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return a, cmd
 	}
 
+	if _, ok := msg.(tea.KeyMsg); ok {
+		a.flash = flash{}
+	}
 	if o := a.overlay; o != nil {
 		done, cmd := o.update(a, msg)
 		// An overlay that opened another in its place is not the one to close.
@@ -455,6 +469,9 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "3", "u":
 			return a, a.show(pageUsage)
 		case "esc":
+			if a.active == pageHome && !a.home().consumesEsc() {
+				return a.quit()
+			}
 			if a.active != pageHome && !a.pages[a.active].consumesEsc() {
 				a.active = pageHome
 				return a, nil
@@ -485,92 +502,77 @@ func (a *app) launch(sel Selection) tea.Cmd {
 	return tea.Quit
 }
 
+// The launcher owns only the lines it prints. Never pad to the terminal's
+// height. Leave the last column unused so a wide glyph cannot wrap the cursor.
+func (a *app) contentWidth() int {
+	if a.width <= 0 {
+		return 88
+	}
+	return clamp(a.width-1, 1, 120)
+}
+func (a *app) lineBudget() int {
+	if a.height <= 0 {
+		return 12
+	}
+	return clamp(a.height*2/3, 3, 14)
+}
+func (a *app) bodyHeight() int { return max(a.lineBudget()-2, 1) }
+
 func (a *app) View() string {
 	if a.quitting {
 		return ""
 	}
-	w := a.contentWidth()
-	header := a.header(w)
-	footer := a.footer(w)
-	bodyH := a.height - appStyle.GetVerticalPadding() - lipgloss.Height(header) - lipgloss.Height(footer) - 2
-
-	body := a.pages[a.active].view(a, w, bodyH)
+	w, h := a.contentWidth(), a.lineBudget()
+	var lines []string
 	if a.overlay != nil {
-		body = a.overlay.view(a, w)
+		lines = strings.Split(a.overlay.view(a, w), "\n")
+	} else {
+		page := a.pages[a.active]
+		body := page.view(a, w, a.bodyHeight())
+		lines = append(lines, a.header(w))
+		lines = append(lines, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
+		lines = append(lines[:min(h-1, len(lines))], hints(w, append(page.help(), "? help", "q quit")...))
 	}
-	// Pin the footer to the bottom so it does not jump as the body changes.
-	if bodyH > 0 {
-		body = lipgloss.NewStyle().Height(bodyH).MaxHeight(bodyH).Render(body)
-	}
-	return appStyle.Render(lipgloss.JoinVertical(lipgloss.Left, header, "", body, "", footer))
-}
-
-// header shows the product name, numbered page tabs, and a compact context bar
-// on the right with current directory, active bindings and gateway status.
-func (a *app) header(width int) string {
-	row := titleStyle.Render("ak") + " "
-	for i, p := range a.pages {
-		style := chipStyle
-		if i == a.active {
-			style = chipActiveStyle
-		}
-		row += " " + style.Render(fmt.Sprintf("%d %s", i+1, p.title()))
-	}
-	if a.usage.loading && a.active != pageHome {
-		row += "  " + a.spinner.View() + dimStyle.Render(" scanning")
-	}
-	var ctxParts []string
-	if a.wd != "" {
-		ctxParts = append(ctxParts, shortHome(a.wd))
-	}
-	for _, k := range config.Kinds {
-		if b := a.bound[k]; b != "" {
-			ctxParts = append(ctxParts, k.CommandName()+"→"+b)
-		}
-	}
-	if a.hasPools() {
-		if a.poolStatsErr == nil && a.poolStats != nil {
-			ctxParts = append(ctxParts, okStyle.Render("gw ●"))
-		} else {
-			ctxParts = append(ctxParts, dimStyle.Render("gw ○"))
-		}
-	}
-	if len(ctxParts) > 0 {
-		avail := width - lipgloss.Width(row) - 2
-		if avail >= 12 {
-			right := dimStyle.Render(truncate(strings.Join(ctxParts, " · "), avail))
-			row = spread(row, right, width)
-		}
-	}
-	return row + "\n" + ruleStyle.Render(strings.Repeat("─", max(width, 1)))
-}
-
-// footer is the flash message if any, else the key hints that apply now.
-func (a *app) footer(width int) string {
-	if a.flash.text != "" {
+	if a.flash.text != "" && (a.overlay == nil || a.flash.err) {
 		style := okStyle
 		if a.flash.err {
 			style = errStyle
 		}
-		return style.Render(truncate(a.flash.text, width))
+		if len(lines) >= h {
+			lines = lines[:h-1]
+		}
+		lines = append(lines, style.Render(strings.Join(strings.Fields(a.flash.text), " ")))
 	}
-	var keys []string
-	if a.overlay == nil {
-		keys = a.pages[a.active].help()
-		keys = append(keys, "? help", "tab switch", "q quit")
+	for i, l := range lines {
+		lines[i] = truncate(l, w)
 	}
-	return dimStyle.Render(truncate(strings.Join(keys, "  ·  "), width))
+	return strings.Join(lines[:min(h, len(lines))], "\n")
 }
 
-// contentWidth is the space inside the app padding.
-//
-// WindowSizeMsg has not arrived on the very first frame; fall back to a
-// conservative width rather than assuming an arbitrarily wide terminal.
-func (a *app) contentWidth() int {
-	const fallback = 96
-	w := a.width
-	if w <= 0 {
-		w = fallback
+func (a *app) header(w int) string {
+	parts := []string{titleStyle.Render("ak")}
+	for i, page := range a.pages {
+		label := fmt.Sprintf("%d %s", i+1, page.title())
+		if w < 39 {
+			label = []string{"1 Run", "2 Keys", "3 Use"}[i]
+		}
+		if i == a.active {
+			label = lipgloss.NewStyle().Bold(true).Underline(true).Render(label)
+		} else {
+			label = dimStyle.Render(label)
+		}
+		parts = append(parts, label)
 	}
-	return max(w-appStyle.GetHorizontalPadding(), 20)
+	line := strings.Join(parts, "   ")
+	if room := w - lipgloss.Width(line) - 3; room >= 16 {
+		right := "ak board ↗"
+		if a.active == pageHome && a.wd != "" && shortHome(a.wd) != "~" {
+			right = shortHome(a.wd)
+		}
+		if lipgloss.Width(right) > room {
+			right = "…/" + filepath.Base(a.wd)
+		}
+		line = spread(line, dimStyle.Render(truncate(right, room)), w)
+	}
+	return line
 }

@@ -1,22 +1,25 @@
 package ui
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/abcdlsj/ak/internal/config"
+	"github.com/abcdlsj/ak/internal/out"
 	"github.com/abcdlsj/ak/internal/quota"
 	"github.com/abcdlsj/ak/internal/secrets"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
-// quotaStore is what this run has read of every balance holder, shared by
-// the pages: the Accounts page asks for it, the home page's detail shows it.
-// Nothing is read until a page asks, so opening ak calls no balance API.
+// Launch, Connections and the board use the same balance readings.
 type quotaStore struct {
 	cards   []*card
 	byKey   map[string]*card
@@ -24,8 +27,9 @@ type quotaStore struct {
 }
 
 type quotaReadMsg struct {
-	key string
-	q   quota.Quota
+	request *card
+	key     string
+	q       quota.Quota
 }
 
 // holderKey keeps an account and a provider of the same name apart.
@@ -48,9 +52,11 @@ func keyOf(p config.Provider, name string) string {
 func (s *quotaStore) reset(cfg *config.Config) {
 	old := s.byKey
 	s.cards, s.byKey = boardCards(cfg), map[string]*card{}
-	for _, c := range s.cards {
-		if o, ok := old[c.key]; ok {
-			c.q, c.read, c.readAt = o.q, o.read, o.readAt
+	for i, c := range s.cards {
+		if o := old[c.key]; o != nil && reflect.DeepEqual(o.p, c.p) {
+			o.sub = c.sub
+			c = o
+			s.cards[i] = c
 		}
 		s.byKey[c.key] = c
 	}
@@ -71,15 +77,10 @@ func (s *quotaStore) read(cfg *config.Config) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// readOne reads the balance of provider name's holder, if it has one.
-func (s *quotaStore) readOne(cfg *config.Config, name string) tea.Cmd {
-	p, ok := cfg.Providers[name]
-	if !ok || p.IsPool() {
-		return nil
-	}
+func (s *quotaStore) refresh(cfg *config.Config, key string) tea.Cmd {
 	s.reset(cfg)
 	s.started = true
-	c, ok := s.byKey[keyOf(p, name)]
+	c, ok := s.byKey[key]
 	if !ok || c.reading {
 		return nil
 	}
@@ -93,9 +94,9 @@ func readCard(c *card) tea.Cmd {
 	return func() tea.Msg {
 		k, err := secrets.Default().Resolve(p)
 		if err != nil {
-			return quotaReadMsg{key, quota.Quota{Error: err.Error()}}
+			return quotaReadMsg{c, key, quota.Quota{Error: "cannot resolve key · check credential source"}}
 		}
-		return quotaReadMsg{key, quota.Query(context.Background(), title, p, k)}
+		return quotaReadMsg{c, key, quota.Query(context.Background(), title, p, k)}
 	}
 }
 
@@ -118,18 +119,9 @@ func (s *quotaStore) shown() []*card {
 
 // got records a reading.
 func (s *quotaStore) got(m quotaReadMsg) {
-	if c, ok := s.byKey[m.key]; ok {
+	if c, ok := s.byKey[m.key]; ok && (m.request == nil || m.request == c) {
 		c.q, c.read, c.reading, c.readAt = m.q, true, false, time.Now()
 	}
-}
-
-// quotaOf is what was read of the holder of provider name, if anything.
-func (a *app) quotaOf(name string) (quota.Quota, bool) {
-	c, ok := a.quotas.byKey[keyOf(a.cfg.Providers[name], name)]
-	if !ok || !c.read {
-		return quota.Quota{}, false
-	}
-	return c.q, true
 }
 
 // shortReset is when a window resets, at most 7 cells: 2h 14m, or the date
@@ -169,4 +161,99 @@ func planBars(q quota.Quota, width int) string {
 		b.WriteString(labelStyle.Render(pad("balance", nameW)) + " " + money(*q.Balance) + " " + dimStyle.Render(q.Currency) + "\n")
 	}
 	return b.String()
+}
+
+func quotaTarget(p config.Provider) string {
+	src, target := quota.Target(p)
+	if src == "off" {
+		return dimStyle.Render("Quota off")
+	}
+	if src == "" {
+		return dimStyle.Render("No quota source")
+	}
+	return dimStyle.Render("Quota  "+src+"  ") + target
+}
+
+func quotaError(c *card) string {
+	if c.p.QuotaIssue != "" {
+		return c.p.QuotaIssue
+	}
+	return out.Reason(ansi.Strip(c.q.Error))
+}
+
+func singleLine(s string) string { return strings.Join(strings.Fields(ansi.Strip(s)), " ") }
+
+// InlineQuota formats terminal CLI output with the launcher's one-line readings.
+func InlineQuota(results []quota.Quota, width int) string {
+	width = max(1, width-1)
+	nw := len("Connection") + 2
+	var entries []quota.Quota
+	for _, q := range results {
+		if len(q.Accounts) > 0 {
+			entries = append(entries, q.Accounts...)
+		} else {
+			entries = append(entries, q)
+		}
+	}
+	for _, q := range entries {
+		nw = max(nw, lipgloss.Width(singleLine(q.Provider))+2)
+	}
+	nw = min(nw, max(8, width/3))
+	var lines []string
+	lines = append(lines, truncate(headStyle.Render(pad(truncate("Connection", nw-1), nw)+"Quota left / reset"), width))
+	for _, q := range entries {
+		style, text := quotaLine(&card{q: q, read: true}, "", width-nw)
+		lines = append(lines, truncate(pad(truncate(singleLine(q.Provider), nw-1), nw)+style.Render(text), width))
+	}
+	return strings.Join(lines, "\n")
+}
+
+// quotaLine fits a holder in one row. Keep percentages before reset times,
+// and show the tightest window first when space is scarce.
+func quotaLine(c *card, spin string, w int) (lipgloss.Style, string) {
+	if c == nil || c.p.Quota == "off" && c.p.QuotaCmd == "" {
+		return dimStyle, "—"
+	}
+	if !c.read {
+		if c.reading {
+			return dimStyle, spin + " reading"
+		}
+		return dimStyle, "—"
+	}
+	q := c.q
+	if q.NoSource || len(q.Windows) == 0 && q.Error == "" && q.Balance == nil && q.Detail == "" && len(q.Accounts) == 0 {
+		return dimStyle, "no source"
+	}
+	if q.Error != "" {
+		if c.p.QuotaIssue != "" && w < 60 {
+			return warnStyle, "Set quota key"
+		}
+		return errStyle, quotaError(c)
+	}
+	var parts []string
+	used := 0.0
+	windows := slices.Clone(q.Windows)
+	slices.SortStableFunc(windows, func(a, b quota.Window) int { return cmp.Compare(b.Used, a.Used) })
+	for _, win := range windows {
+		used = max(used, win.Used)
+		s := fmt.Sprintf("%s %.0f%%", singleLine(win.Name), win.Left())
+		if win.Resets != nil && w >= len(windows)*19 {
+			s += " ↻" + strings.ReplaceAll(shortReset(win.Resets), " ", "")
+		}
+		parts = append(parts, s)
+	}
+	if q.Balance != nil {
+		parts = append(parts, strings.TrimSpace(singleLine(q.Currency)+" "+money(*q.Balance)))
+	}
+	for _, child := range q.Accounts {
+		st, s := quotaLine(&card{q: child, read: true}, spin, w)
+		parts = append(parts, strings.TrimPrefix(child.Provider, c.title+"/")+" "+st.Render(s))
+	}
+	if len(parts) == 0 {
+		return dimStyle, dash(singleLine(q.Detail))
+	}
+	if c.reading {
+		parts = append(parts, spin)
+	}
+	return lipgloss.NewStyle().Foreground(usedColor(used, okColor)), strings.Join(parts, "   ")
 }

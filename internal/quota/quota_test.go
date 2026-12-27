@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/abcdlsj/ak/internal/config"
@@ -153,5 +154,13 @@ func TestOffAndUnknown(t *testing.T) {
 	}
 	if _, err := resolve(config.Provider{BaseURL: "https://x.example"}); err == nil {
 		t.Error("an unknown host resolved a source")
+	}
+}
+
+func TestBillingErrorDoesNotEchoKey(t *testing.T) {
+	p := config.Provider{QuotaCmd: `echo "401 $AK_QUOTA_KEY" >&2; exit 1`}
+	q := Query(t.Context(), "test", p, "sample-sensitive-value")
+	if !strings.Contains(q.Error, "401") || strings.Contains(q.Error, "sample-sensitive-value") {
+		t.Fatal("balance failure missing status or exposed key")
 	}
 }

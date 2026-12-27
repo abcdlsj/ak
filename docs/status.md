@@ -140,11 +140,11 @@ environment and output:
 quota_cmd = "my-balance-check --json"
 ```
 
-`ak quota board` shows the same readings full screen, one card per account
-and per provider on its own with a balance source: each allowance window's
-share used as a large pixel number over a tick bar, in the card's colour,
-amber past 80% and red once spent, with when it resets; money left the same
-way. `r` reads them again, `q` quits.
+In a terminal, `ak quota` shows one row per balance, with the tightest
+window first. Piped output keeps the detailed table. `--json` preserves the
+structured readings. `ak board` (also `ak quota board`) opens the full chart
+view. Use `tab` to swap between the quota cards and historical usage, `r`
+to refresh and `q` to quit.
 
 `ak quota wait <name>` blocks until the provider has allowance again (for a
 pool, any member), reading the quota again at the reset time the vendor gave,
@@ -214,3 +214,35 @@ A name a route has since been renamed from is in no service's report, so the
 tokens logged under it stay under the old name. `--rename old=new` relabels
 them (`ak usage --rename main=dpsk`), and repeats: the engines' own logs are
 never touched, only what the report is made of.
+
+### Separate quota credentials
+
+For a relay that issues a launch key and uses a separate billing service,
+select its command in `ak` and press `o`. Check **Quota source** and **Quota
+base** before entering the original service's **Quota key**. A plugin that
+uses `{{root}}` takes the origin from the base. A plugin with a fixed URL
+keeps that URL. The result measures the original plan and may differ from
+the relay's shared allowance.
+
+The quota key is stored only in `auth.json` under `quota:<account>`. It is
+used for balance requests, including smart pool reads. Leaving this field
+empty preserves the current setting. Enter `-` to remove the separate key.
+Select `off` as the quota source to disable queries.
+
+When all commands have moved to other origins and the preset's billing host
+is unused, ak asks for a quota key or explicit billing base before sending
+credentials. A missing balance does not prevent launching a command.
+
+For example, these settings give the shared connection its own default
+endpoint for each protocol. A command's explicit `base_url` still wins.
+
+```toml
+[accounts.team]
+vendor = "command-code"
+quota = "commandcode"
+quota_base_url = "https://billing.example"
+
+[accounts.team.endpoints]
+anthropic = "https://relay.example"
+responses = "https://relay.example/v1"
+```

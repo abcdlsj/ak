@@ -74,31 +74,39 @@ A variant is only ever selected with `name:variant`. Arguments after the name
 are never read by ak, so the engine's own subcommands and prompts reach it as
 typed: `ak kimi mcp list`, `ak cx resume`.
 
-`ak` with no arguments opens the launcher: the providers in a list, the cursor
-on the one last launched in this directory (else in another worktree of the
-same repository, else the default). `enter` launches the selected one and
-`1`-`9` launch a row directly, asking for a variant first when there are any,
-unless the provider names a `default_variant`; `/` filters. On a wide terminal
-the selected provider's details, bindings, health and last 30 days of usage sit beside
-the list. `e` edits (the name too, which renames the command), `a` / `d` add
-and delete, `c` runs a live health check, `l` signs in, `r` refreshes status,
-usage and the selected quota, `*` sets the default and `s` syncs; `?` opens the
-shortcut help overlay. In the form `↑` / `↓` move between fields, `←` / `→`
-change a choice and `ctrl+s` saves from any field.
+Run `ak` to open the inline launcher underneath the shell prompt. It starts
+on the last command used in this directory or a sibling worktree, falling
+back to the default. A short list scrolls in place. Press `q` to leave.
 
-Launch, Accounts and Usage are tabs: `tab` / `shift+tab` cycle them, `u`
-jumps to Usage, and `esc` comes back to Launch:
+| View | What you can do |
+| --- | --- |
+| `1` Launch | `enter` runs the selection, `v` picks a variant, `/` filters and `←` / `→` switch engines. `b` binds here. `x` lists more actions. |
+| `2` Connections | One row per shared account or standalone command. `enter` edits the connection. `a` signs in, `l` renews a login and `n` adds a command. |
+| `3` Usage | `←` / `→` change the range. `enter` shows a command's models and `esc` returns to the list. |
 
-- Accounts lists each account with its vendor, who signed in, the providers
-  on it and what is left of its plan, read when the page is first opened and
-  again on `r`. `a` signs in to a vendor, `enter` signs in again, `m` sets or
-  clears the account's plan model, `n` adds a provider on the account and `d`
-  removes it.
-- `u` Usage opens on all history and switches to 7, 30 or 90 days with `[`
-  `]`; `enter` on a provider narrows the page to it and adds a tokens-over-time
-  curve for the range, 5-minute points merged into round intervals to fit.
+Use `tab` to switch views and `?` for shortcuts. The launcher reads balances
+as it opens. `r` refreshes them. A live model check runs only on `c`.
+Run `ak board` separately for the full quota and usage charts.
 
-With no provider configured, the launcher opens on the add form.
+### Editing a command or a shared connection
+
+Select a command and press `e` to edit its endpoint, key and model.
+`ak edit <name>` opens the same editor directly. It checks command names
+first, then shared connection names. A shared
+key lists the commands that use it. Press `o` from Launch to see the entire
+connection. Each named command override takes priority over the protocol
+default. Clear an override with `ctrl+u` to follow the connection again.
+A pool opens a member list instead. Native login uses an isolated directory.
+
+Move between fields with `↑` and `↓`. Type a value or cycle choices with
+`←` and `→`. Press `ctrl+s` to save or `esc` to cancel. A blank key keeps
+the existing credential. On a key field, `ctrl+r` reveals or hides a locally
+stored key. Arrow keys scroll a long value. Moving to another field hides it.
+Do this only in a private terminal. A terminal recorder can retain revealed
+text. External references are identified without executing them for display.
+
+A relay may issue its own API key while the original service owns the paid
+plan. See [separate quota credentials](status.md#separate-quota-credentials).
 
 The directory record lives in `~/.config/ak/recent.json`; nothing is
 written into the directories themselves.

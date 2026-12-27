@@ -55,7 +55,7 @@ func (p *usagePage) capturing() bool { return false }
 func (p *usagePage) consumesEsc() bool { return p.provider != "" }
 
 func (p *usagePage) help() []string {
-	h := []string{"[/] range", "r rescan"}
+	h := []string{"←/→ range", "r rescan"}
 	if p.provider != "" {
 		return append(h, "esc all providers")
 	}
@@ -85,8 +85,9 @@ func (p *usagePage) update(a *app, msg tea.Msg) tea.Cmd {
 	case "enter":
 		if p.provider == "" {
 			rows := usage.Summarize(a.usage.rows, a.cfg, p.filter()).ByProvider
-			if len(rows) > 0 {
-				p.provider = rows[clamp(p.cursor, 0, len(rows)-1)].Name
+			if p.cursor >= 0 && p.cursor < len(rows) {
+				p.provider = rows[p.cursor].Name
+				p.cursor = 0
 			}
 		}
 	case "esc", "backspace":
@@ -95,7 +96,7 @@ func (p *usagePage) update(a *app, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-func (p *usagePage) view(a *app, width, height int) string {
+func (p *usagePage) charts(a *app, width, height int) string {
 	switch {
 	case a.usage.err != nil:
 		return errStyle.Render(fmt.Sprintf("Failed to read usage: %v", a.usage.err))
@@ -301,4 +302,64 @@ func agyTable(rows []usage.AgyActivity, width int) string {
 			nameW, truncate(r.Provider, nameW), r.Conversations, humanize(r.Steps), dimStyle.Render(last)))
 	}
 	return b.String()
+}
+
+// The command picker reads history only on demand. Charts live in ak board.
+func (p *usagePage) shown(a *app) tea.Cmd {
+	if a.usage.loaded {
+		return nil
+	}
+	return a.loadUsage()
+}
+func (p *usagePage) view(a *app, w, h int) string {
+	if a.usage.err != nil {
+		return errStyle.Render(a.usage.err.Error())
+	}
+	if !a.usage.loaded {
+		return a.spinner.View() + "  Reading session logs…"
+	}
+	sum := usage.Summarize(a.usage.rows, a.cfg, p.filter())
+	title := usageRanges[p.rng].label
+	if p.provider != "" {
+		title += "  /  " + p.provider
+	}
+	head := titleStyle.Render(title) + fmt.Sprintf("   %s tokens   %d requests", humanize(sum.TotalTokens), sum.Requests)
+	if sum.TotalCost > 0 {
+		head += "   $" + humanizeMoney(sum.TotalCost)
+	}
+	var rows []string
+	add := func(name string, tokens int64, cost float64) {
+		amount := fmt.Sprintf("  %9s", humanize(tokens))
+		if cost > 0 {
+			amount += fmt.Sprintf("   $%s", humanizeMoney(cost))
+		}
+		nw := clamp(w-24, 8, 32)
+		rows = append(rows, pad(truncate(name, nw), nw)+amount)
+	}
+	if p.provider == "" {
+		for _, r := range sum.ByProvider {
+			add(r.Name, r.Tokens, r.Cost)
+		}
+	} else {
+		for _, r := range sum.ByModel {
+			add(r.Model, r.Tokens, r.Cost)
+		}
+	}
+	for _, r := range a.usage.agy[usageRanges[p.rng].days] {
+		if r.Conversations > 0 && (p.provider == "" || p.provider == r.Provider) {
+			rows = append(rows, fmt.Sprintf("%s  Antigravity  %d conv  %s steps", r.Provider, r.Conversations, humanize(r.Steps)))
+		}
+	}
+	if len(rows) == 0 {
+		return head + "\n" + dimStyle.Render("No activity in this range")
+	}
+	p.cursor = clamp(p.cursor, 0, len(rows)-1)
+	first, end := windowRows(len(rows), p.cursor, h-1)
+	lines := []string{head}
+	for i := first; i < end; i++ {
+		r := selectedRow(i == p.cursor)
+		r.add(rowStyle, rows[i])
+		lines = append(lines, r.render(w))
+	}
+	return strings.Join(lines, "\n")
 }

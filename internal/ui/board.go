@@ -23,7 +23,7 @@ import (
 // cards are the accounts, then providers with an endpoint of their own
 // that have a balance source.
 func RunBoard(cfg *config.Config) error {
-	_, err := tea.NewProgram(newBoard(cfg), tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(&charts{board: newBoard(cfg), app: newApp(cfg)}, tea.WithAltScreen()).Run()
 	return err
 }
 
@@ -165,7 +165,7 @@ func (b *board) View() string {
 	if w <= 0 {
 		w = 100
 	}
-	head := titleStyle.Render("ak quota") + dimStyle.Render("  ·  every plan at a glance")
+	head := titleStyle.Render("ak quota") + dimStyle.Render("  ·  1 Quota   2 Usage   tab switch")
 	foot := dimStyle.Render("r refresh  ·  ↑/↓ scroll  ·  q quit")
 	cards := b.quotas.shown()
 	if len(cards) == 0 {
