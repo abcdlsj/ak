@@ -32,7 +32,7 @@ func newAccountsPage() *accountsPage {
 func (p *accountsPage) title() string     { return "Providers" }
 func (p *accountsPage) capturing() bool   { return p.filtering }
 func (p *accountsPage) consumesEsc() bool { return p.filter.Value() != "" }
-func (p *accountsPage) help() []string {
+func (p *accountsPage) help(*app) []string {
 	if p.filtering {
 		return []string{"enter keep", "esc clear"}
 	}
@@ -240,8 +240,16 @@ func (p *accountsPage) view(a *app, w, h int) string {
 			lines = append(lines, "  "+layout.heading())
 		}
 	}
-	detail := clamp(h-len(lines)-2, 0, 2)
-	limit := max(1, h-len(lines)-detail)
+	detail := contextHeight(h - len(lines))
+	limit := max(1, h-len(lines))
+	var info, target string
+	if detail > 0 {
+		info, target = providerContext(a, c)
+		limit -= 2 // separator and selection
+		if detail > 1 && lipgloss.Width(info+target)+4 > w {
+			limit--
+		}
+	}
 	p.overflow = max(0, stop-start-limit)
 	p.offset = clamp(p.offset, 0, p.overflow)
 	first := clamp(start+p.offset-max(0, limit-(stop-start))/2, 0, max(0, len(cards)-limit))
@@ -258,21 +266,6 @@ func (p *accountsPage) view(a *app, w, h int) string {
 		lines = append(lines, r.render(w))
 	}
 	if detail > 0 {
-		pr := c.p
-		if strings.HasPrefix(c.key, "account:") {
-			pr, _ = a.cfg.AccountProvider(c.title)
-		}
-		label := keySummary(pr)
-		if pr.UsesEngineLogin() {
-			label = authSummary(a.cfg, pr)
-		}
-
-		used := usedBy(a.cfg, c)
-		info := "  " + secondary.Render(used) + "   " + muted.Render(label)
-		target := strings.TrimSpace(ansi.Strip(quotaTarget(c.p)))
-		if len(c.q.Accounts) > 0 {
-			info = "  " + secondary.Render(c.title) + muted.Render("   "+used+"   "+label)
-		}
 		if p.overflow > 0 {
 			info = fmt.Sprintf("  %d–%d/%d", p.offset+1, p.offset+limit, stop-start) + info
 		}
@@ -280,15 +273,31 @@ func (p *accountsPage) view(a *app, w, h int) string {
 			info = spread(info, muted.Render(target), w)
 			target = ""
 		}
-		if detail > 1 {
-			if target != "" {
-				target = "  " + muted.Render(target)
-			}
-			lines = append(lines, target)
+		lines = append(lines, "", info)
+		if target != "" && len(lines) < h {
+			lines = append(lines, "  "+muted.Render(target))
 		}
-		lines = append(lines, info)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func providerContext(a *app, c *card) (string, string) {
+	pr := c.p
+	if strings.HasPrefix(c.key, "account:") {
+		pr, _ = a.cfg.AccountProvider(c.title)
+	}
+	label := keySummary(pr)
+	if pr.UsesEngineLogin() {
+		label = authSummary(a.cfg, pr)
+	}
+
+	used := usedBy(a.cfg, c)
+	info := "  " + secondary.Render(used) + "   " + muted.Render(label)
+	target := strings.TrimSpace(ansi.Strip(quotaTarget(c.p)))
+	if len(c.q.Accounts) > 0 {
+		info = "  " + secondary.Render(c.title) + muted.Render("   "+used+"   "+label)
+	}
+	return info, target
 }
 
 // fullest is the share left of the holder's tightest window, coloured, six

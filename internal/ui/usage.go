@@ -54,7 +54,7 @@ func (p *usagePage) capturing() bool { return false }
 
 func (p *usagePage) consumesEsc() bool { return p.provider != "" }
 
-func (p *usagePage) help() []string {
+func (p *usagePage) help(*app) []string {
 	h := []string{"←/→ range", "r rescan"}
 	if p.provider != "" {
 		return append(h, "esc all providers")

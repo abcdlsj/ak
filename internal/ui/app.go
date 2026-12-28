@@ -60,7 +60,7 @@ type page interface {
 	update(a *app, msg tea.Msg) tea.Cmd
 	view(a *app, width, height int) string
 	// help lists the page's key hints for the footer.
-	help() []string
+	help(*app) []string
 	// capturing reports whether the page is taking raw text input, which
 	// suspends the global keys.
 	capturing() bool
@@ -553,7 +553,11 @@ func (a *app) View() string {
 			lines = append(lines, "")
 		}
 		lines = append(lines, strings.Split(strings.TrimRight(body, "\n"), "\n")...)
-		lines = append(lines[:min(h-1, len(lines))], "  "+hints(w-2, append(page.help(), "? help", "q quit")...))
+		keys := page.help(a)
+		if !page.capturing() {
+			keys = append(keys, "? help", "q quit")
+		}
+		lines = append(lines[:min(h-1, len(lines))], "  "+hints(w-2, keys...))
 	}
 	if a.flash.text != "" && (a.overlay == nil || a.flash.err) {
 		style := okStyle

@@ -43,11 +43,25 @@ func (p *providersPage) capturing() bool { return p.filtering }
 
 func (p *providersPage) consumesEsc() bool { return p.filter.Value() != "" || p.engineIdx != 0 }
 
-func (p *providersPage) help() []string {
+func (p *providersPage) help(a *app) []string {
 	if p.filtering {
 		return []string{"enter keep filter", "esc clear"}
 	}
-	return []string{"enter run", "e edit", "/ find", "n new", "x more"}
+	name, ok := p.selected(a.cfg)
+	if !ok {
+		return []string{"/ find", "n new"}
+	}
+	pr := a.cfg.Providers[name]
+	action := "i details"
+	switch {
+	case pr.IsPool():
+		action = "i routing"
+	case pr.UsesEngineLogin():
+		action = "l sign in"
+	case pr.Account != "":
+		action = "o provider"
+	}
+	return []string{"enter run", "e edit", pad(action, 10), "/ find", "n new", "x more"}
 }
 
 func (p *providersPage) activeEngine() config.Kind {
@@ -304,8 +318,8 @@ func (p *providersPage) view(a *app, w, h int) string {
 	if h > 2 || p.filtering {
 		lines = append(lines, head)
 	}
-	detailH := clamp(h-len(lines)-2, 0, 2)
-	first, end := windowRows(len(names), p.cursor, h-len(lines)-detailH)
+	context := launchContext(a, name, cols, w-2, h-len(lines))
+	first, end := windowRows(len(names), p.cursor, h-len(lines)-len(context))
 	for i := first; i < end; i++ {
 		n := names[i]
 		pr := a.cfg.Providers[n]
@@ -338,18 +352,28 @@ func (p *providersPage) view(a *app, w, h int) string {
 		}
 		lines = append(lines, r.render(w))
 	}
-	if detailH > 0 {
-		detail := detailPanel(a, name, w-2, detailH)
-		if detailH >= 2 && !strings.Contains(detail, "\n") && cols.model == 0 {
-			pr := a.cfg.Providers[name]
-			detail = secondary.Render(pr.Kind.CommandName()+"   "+modelCell(a, name)) + "\n" + detail
-		}
-		if detailH == 2 && !strings.Contains(detail, "\n") {
-			lines = append(lines, "")
-		}
-		lines = append(lines, "  "+strings.ReplaceAll(detail, "\n", "\n  "))
+	return strings.Join(append(lines, context...), "\n")
+}
+
+func launchContext(a *app, name string, cols launchColumns, width, remaining int) []string {
+	height := contextHeight(remaining)
+	if height == 0 {
+		return nil
 	}
-	return strings.Join(lines, "\n")
+	summary, note, _ := strings.Cut(detailPanel(a, name, width, height), "\n")
+	label := secondary.Render(name) + muted.Render("  ·  ")
+	if lipgloss.Width(label+summary) <= width {
+		summary = label + summary
+	}
+	if note == "" && cols.model == 0 && height > 1 {
+		engine := a.cfg.Providers[name].Kind.CommandName()
+		note = muted.Render(engine+"   ") + secondary.Render(modelCell(a, name))
+	}
+	lines := []string{"", "  " + summary}
+	if note != "" {
+		lines = append(lines, "  "+note)
+	}
+	return lines
 }
 
 // modelCell is what a provider answers with, in a list's width: the name a
@@ -437,11 +461,12 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 	var summary, second string
 	switch {
 	case p.IsPool():
-		summary = poolModeLabel(a.cfg, name) + "  " + strings.Join(p.AllMembers(), " → ")
-		second = "i  routing & traffic"
+		summary = muted.Render(poolModeLabel(a.cfg, name) + "  " + strings.Join(p.AllMembers(), " → "))
 	case p.UsesEngineLogin():
-		summary = authSummary(a.cfg, p) + "  " + shortHome(p.HomeDir())
-		second = "l  sign in"
+		summary = muted.Render(authSummary(a.cfg, p))
+		if home := p.HomeDir(); home != "" {
+			summary += muted.Render("   " + shortHome(home))
+		}
 	default:
 		label := "Endpoint"
 		if p.Account != "" {
@@ -454,15 +479,14 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 			addr = strings.TrimPrefix(strings.TrimPrefix(addr, "https://"), "http://")
 		}
 		summary = secondary.Render(label) + muted.Render("   "+truncate(addr, room)+"   "+key)
-		if p.Account != "" && lipgloss.Width(summary)+18 <= width {
-			summary = spread(summary, hints(width, "o provider"), width)
-		}
 		if c := a.quotas.byKey[keyOf(p, name)]; c != nil && c.read && c.q.Error != "" && !c.q.NoSource {
 			second = quotaTarget(c.p)
 		}
-
 	}
 	notes := boundEngines(a, name)
+	for i := range notes {
+		notes[i] = muted.Render(notes[i])
+	}
 	if check := checkLine(a, name); check != "" {
 		notes = append(notes, check)
 	}
@@ -472,8 +496,14 @@ func detailPanel(a *app, name string, width, maxHeight int) string {
 	if len(notes) > 0 {
 		second = strings.Join(notes, "  ")
 	}
-	if maxHeight < 2 || second == "" {
+	if second == "" {
 		return truncate(summary, width)
+	}
+	if lipgloss.Width(summary+second)+3 <= width {
+		return summary + "   " + second
+	}
+	if maxHeight < 2 {
+		return truncate(second, width)
 	}
 	return truncate(summary, width) + "\n" + truncate(second, width)
 }

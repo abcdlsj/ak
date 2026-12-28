@@ -110,3 +110,8 @@ func selectedRow(selected bool) *row {
 	r.add(focus, marker)
 	return r
 }
+
+// Reserve one blank line before the selection details and keep at least two table rows.
+func contextHeight(remaining int) int {
+	return clamp(remaining-3, 0, 2)
+}

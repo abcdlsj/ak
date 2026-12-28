@@ -319,3 +319,77 @@ func TestInlineRefAndShortKeyAreNeverRevealedByDefault(t *testing.T) {
 		t.Fatal("short key exposed")
 	}
 }
+
+func TestLaunchSeparatesSelectionFromCommandsAndKeys(t *testing.T) {
+	a := inlineFixture(t, "https://origin.example")
+	a.cfg.Providers["commandcode-pi"] = config.Provider{Kind: config.KindPi, PiProvider: "commandcode", Model: "deepseek/deepseek-v4.1-flash"}
+	a.cfg.Providers["direct"] = config.Provider{Kind: config.KindClaude, BaseURL: "https://example.org"}
+	a.cfg.Providers["pool"] = config.Provider{Kind: config.KindClaude, Members: []string{"cc", "direct"}}
+	a.quotas.reset(a.cfg)
+	for _, width := range []int{121, 80, 52, 38} {
+		a.Update(tea.WindowSizeMsg{Width: width, Height: 26})
+		findCol := -1
+		for _, tt := range []struct{ name, action string }{
+			{"commandcode-pi", "l sign in"}, {"cc", "o provider"}, {"pool", "i routing"}, {"direct", "i details"},
+		} {
+			a.home().focus(a.cfg, tt.name)
+			s := ansi.Strip(a.View())
+			lines := strings.Split(s, "\n")
+			footer := lines[len(lines)-1]
+			if !strings.Contains(footer, tt.action) || !strings.Contains(footer, "enter run") || strings.Count(s, tt.action) != 1 {
+				t.Fatalf("missing or misplaced action for %s at %d: %s", tt.name, width, s)
+			}
+			if col := strings.Index(footer, "/ find"); col >= 0 {
+				if findCol >= 0 && findCol != col {
+					t.Fatalf("moving cursor shifted shortcut positions at width %d", width)
+				}
+				findCol = col
+			}
+			sections := strings.Split(s, "\n\n")
+			if len(sections) != 3 || !strings.Contains(sections[1], "› "+tt.name) || !strings.Contains(sections[1], "direct") {
+				t.Fatalf("missing gap after last command at %d: %s", width, s)
+			}
+			below := sections[2]
+			if tt.name == "commandcode-pi" {
+				if !strings.Contains(below, "pi's own sign-in") || width >= 52 && !strings.Contains(below, "commandcode-pi") {
+					t.Fatalf("detached login summary at %d: %s", width, s)
+				}
+				if width == 52 && !strings.Contains(below, "deepseek/deepseek-v4.1-flash") {
+					t.Fatalf("narrow selection lost the model: %s", s)
+				}
+			}
+		}
+	}
+}
+
+func TestInlineDetailsLeaveRoomForSelection(t *testing.T) {
+	a := inlineFixture(t, "https://origin.example")
+	a.bound[config.KindClaude] = "cc"
+	a.checks["cc"] = checkState{has: true, res: probe.Result{Status: probe.StatusOK, LatencyMS: 120}}
+	for _, tab := range []string{"1", "2"} {
+		press(a, tab)
+		for h := 6; h <= 26; h++ {
+			a.Update(tea.WindowSizeMsg{Width: 44, Height: h})
+			s := ansi.Strip(a.View())
+			if strings.Count(s, "\n") >= a.lineBudget() || !strings.Contains(s, "› ") {
+				t.Fatalf("selection or line budget at %s/%d: %s", tab, h, s)
+			}
+			if h == 26 {
+				parts := strings.Split(s, "\n\n")
+				if len(parts) != 3 || !strings.Contains(parts[1], "› ") || !strings.Contains(parts[2], "1234") {
+					t.Fatalf("selection metadata runs into table: %s", s)
+				}
+				if tab == "1" && !strings.Contains(parts[2], "ok (120ms)") {
+					t.Fatalf("missing health result: %s", s)
+				}
+			}
+		}
+		press(a, "/")
+		s := ansi.Strip(a.View())
+		footer := s[strings.LastIndex(s, "\n")+1:]
+		if !strings.Contains(footer, "esc clear") || strings.Contains(footer, "provider") || strings.Contains(footer, "q quit") {
+			t.Fatalf("inactive key shown while filtering: %s", footer)
+		}
+		press(a, "esc")
+	}
+}
